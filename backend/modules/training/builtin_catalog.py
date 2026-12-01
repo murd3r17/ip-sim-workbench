@@ -6,6 +6,7 @@ Runtime checks must resolve the recipient's actual bound environment.
 from __future__ import annotations
 
 CATALOG_VERSION = 'v7ux.2026-11-16'
+PATROL_COURSE_VERSION = 'v7ux.patrol.1'
 CORPUS = 'knowledge/corpus/huawei-ip/'
 OSPF_SOURCE = CORPUS + 'HCIP-Datacom-Core-Lab/01-11-ospf-单区域.md'
 IGP_SOURCE = CORPUS + 'HCIP-Datacom-Advanced-RS-Lab/01-1-igp-高级特性实验.md'
@@ -194,7 +195,7 @@ def workflow_demo_lab() -> dict:
     """The existing seed_sim_devices demo is separate from the seven courses."""
     steps = [
         _step(1, '读取一台设备的接口', '从拓扑选一台设备，找出一条可读的接口记录',
-              '点「看拓扑」，记下设备名。到「设备」选择同一设备，点「只读观察」，选择「接口状态与地址」。从结果记下一条接口的地址、物理状态、协议状态和观察时间。',
+              '在拓扑选择一台设备，打开「只读观察」并采集接口状态。在一条接口结果旁点「记入本次巡检」。',
               'display ip interface brief', '笔记里的设备、接口、状态和时间与观察一致。'),
         _step(2, '写下一个判断', '根据一条记录说明知道什么，还缺什么',
               '用刚才的接口回显写一句判断。如接口显示 Up，可以确认样例中的接口状态。业务是否可达需要另一条证据。故障登记不连SSH、不改设备。',
@@ -203,13 +204,17 @@ def workflow_demo_lab() -> dict:
               '点「保存笔记/步骤」，关上窗口，从顶部实训条重新打开检查内容。确认记录已保存后结束，再从「我的实训会话」回看。',
               '', '能从历史读到刚才的观察与判断。复盘可按需生成。'),
     ]
-    steps[0]['record_example'] = '填入自己的观察。设备［名称］，接口［名称］，地址［地址］，物理/协议［状态］，时间［回显时间］。'
+    steps[0]['record_example'] = '保存后，实训笔记中会显示设备、接口、状态、时间和来源。'
     steps[1]['record_example'] = '如果看到接口 Up，可写「这条接口显示工作中，业务可达性待核对」。'
     for step in steps:
         step['verification'].update(scope='本地接口观察与记录', limitations='按本步的判断依据自查。')
-    return _finish('模拟网络巡检实训',
+    lab = _finish('模拟网络巡检实训',
         '适合第一次使用工作台。完成一次只读接口观察、写下判断并从历史找回记录。', steps,
         15, {'kind':'workflow_demo','requires_binding':True,'binding_status':'unverified',
               'supports_binding':False,'devices':[],
               'prerequisites':['本机以模拟方式运行，工作台已有设备与拓扑'],
               'sources':['docs/ops/开发操作手册.md','docs/ai/实训教练提示词与工作台操作手册.md']})
+    lab['content_version'] = PATROL_COURSE_VERSION
+    for step in lab['objectives']:
+        step['verification']['version'] = lab['content_version']
+    return lab

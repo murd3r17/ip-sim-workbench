@@ -75,7 +75,8 @@ def test_current_steps_leave_historical_interface_names_and_addresses_to_the_sou
 
 def test_existing_workflow_demo_has_structured_version_and_no_fake_fault_repair_grade():
     demo = workflow_demo_lab()
-    assert len(demo['objectives'])==3 and demo['content_version']==CATALOG_VERSION
+    from modules.training.builtin_catalog import PATROL_COURSE_VERSION
+    assert len(demo['objectives'])==3 and demo['content_version']==PATROL_COURSE_VERSION
     assert demo['environment_spec']['supports_binding'] is False
     assert all(s['verification']['kind']=='manual_review' for s in demo['objectives'])
     assert '不连SSH、不改设备' in demo['objectives'][1]['config_hint']

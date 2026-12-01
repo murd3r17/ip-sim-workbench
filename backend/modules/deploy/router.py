@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from core.database import get_async_session
+from core.config import get_settings
 from core.dependencies import get_current_user, require_role
 from core.exceptions import parse_enum
 from core.logger import get_logger
@@ -27,6 +28,7 @@ from modules.auth.models import AuditLog, User
 from modules.device.models import Device
 from core.exceptions import DeviceLockError
 from modules.deploy.schemas import ExecuteResponse
+from modules.training.patrol import patrol_device, patrol_session_for_task
 
 logger = get_logger("deploy")
 router = APIRouter(tags=["配置下发"])
@@ -42,17 +44,26 @@ async def create_deploy_batch(
     current_user: dict = Depends(require_role("admin", "user")),
 ) -> Any:
     """创建具名配置任务；每个设备配置为独立待确认执行项。"""
+    if data.patrol_session_id:
+        if current_user.get("role") != "admin":
+            raise HTTPException(403, "只有管理员可以从巡检发起模拟变更")
+        if not get_settings().deploy_simulate_only or len(data.items) != 1:
+            raise HTTPException(422, "巡检只接受单台设备的模拟变更")
+        await patrol_device(db, data.patrol_session_id, data.items[0].device_id, current_user)
+    elif data.source == "patrol":
+        raise HTTPException(422, "巡检任务需要指定会话")
     try:
         return await DeployService.create_batch(
             db,
             name=data.name,
             description=data.description,
-            source=data.source,
+            source="patrol" if data.patrol_session_id else data.source,
             planned_at=data.planned_at,
             items=data.items,
             engine=data.engine,
             operator_id=current_user["user_id"],
             operator_username=current_user.get("username", ""),
+            patrol_session_id=data.patrol_session_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -356,9 +367,11 @@ async def get_deploy_task(task_id: int, db: AsyncSession = Depends(get_async_ses
     lock_type = lock.lock_type if lock and lock.task_id == task.id else None
     batch = await db.get(DeployBatch,task.batch_id) if task.batch_id else None
     confirmer = await db.get(User, task.confirmed_by) if task.confirmed_by else None
+    patrol_session_id = await patrol_session_for_task(db, task) if batch and batch.source == "patrol" else None
     return redact_payload({
         "id": task.id, "transaction_id": task.transaction_id, "device_id": task.device_id,
         "batch_id": task.batch_id,
+        **({"patrol_session_id": patrol_session_id} if patrol_session_id else {}),
         "batch_name": batch.name if batch and batch.operator_id == task.operator_id else None,
         "source": batch.source if batch else None,
         "record_origin": declared_origin(batch.source if batch else None),

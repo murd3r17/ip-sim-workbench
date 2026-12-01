@@ -21,6 +21,7 @@ from modules.ai_text.context_bundle import prepare_sources, source_documents
 from modules.knowledge.service import KnowledgeService
 from modules.system.service import SystemService
 from modules.training import reports as report_store
+from modules.training.patrol import reference_identity, summarize_reference
 from modules.training.content_source import content_brief, resolve_session_content
 from modules.training.environment_policy import lab_environment, safe_environment_answer
 from modules.training.environment_policy import lab_availability, lab_binding_issue
@@ -29,7 +30,7 @@ from modules.training.schemas import (
     FaultInjectRequest, LabCreate, LabUpdate, OperationLogCreate,
     SandboxStartRequest, SessionCreate, ScoreResponse, TrainingHintResponse,
     TrainingReportEnvelope, TrainingReportGenerate, TrainingWorkspaceResponse, TrainingWorkspaceUpdate,
-    LabEnvironmentBinding, StepVerificationRequest,
+    LabEnvironmentBinding, StepVerificationRequest, PatrolReferenceRequest,
 )
 from modules.training.service import TrainingService, UNVERIFIED_NOTE, _report_write_lock
 
@@ -850,11 +851,16 @@ async def get_training_workspace(
 ) -> Any:
     """B-10：读取实训连续任务视图（笔记/步骤）；已结束会话只读。"""
     session = await _require_session_owner(session_id, db, current_user)
+    return _workspace_response(session)
+
+
+def _workspace_response(session) -> dict:
     workspace = session.workspace if isinstance(session.workspace, dict) else {}
     return {
         "session_id": session.id,
         "notes": workspace.get("notes") or "",
         "steps": workspace.get("steps") or [],
+        "references": workspace.get("references") or [],
         "revision": _effective_workspace_revision(session.workspace_revision, workspace),
         "updated_at": workspace.get("updated_at") or "",
         "read_only": session.status != "in_progress",
@@ -868,8 +874,31 @@ async def update_training_workspace(
     db: AsyncSession = Depends(get_async_session),
     current_user: dict = Depends(get_current_user),
 ) -> Any:
-    """B-10/BF-04：CAS 持久化笔记/步骤；两个编辑者同一 revision 只能一个成功。"""
     session = await _require_session_owner(session_id, db, current_user)
+    workspace = dict(session.workspace) if isinstance(session.workspace, dict) else {}
+    workspace.update(notes=data.notes, steps=data.steps)
+    return await _save_workspace(db, session, workspace, data.revision, current_user)
+
+
+@router.post("/sessions/{session_id}/workspace/references", response_model=TrainingWorkspaceResponse)
+async def add_patrol_reference(
+    session_id: int,
+    data: PatrolReferenceRequest,
+    db: AsyncSession = Depends(get_async_session),
+    current_user: dict = Depends(get_current_user),
+) -> Any:
+    reference = await summarize_reference(db, session_id, data, current_user)
+    session = await _require_session_owner(session_id, db, current_user)
+    workspace = dict(session.workspace) if isinstance(session.workspace, dict) else {}
+    references = workspace.get("references") or []
+    if any(reference_identity(item) == reference_identity(reference) for item in references):
+        return _workspace_response(session)
+    workspace["references"] = [*references, reference]
+    return await _save_workspace(db, session, workspace, data.revision, current_user)
+
+
+async def _save_workspace(db, session, payload: dict, expected_revision: int, user: dict) -> dict:
+    """Keep notes, steps and appended evidence on the same atomic revision."""
     if session.status != "in_progress":
         raise HTTPException(status_code=409, detail="该实训会话已结束，只能回看，不能修改笔记")
     workspace = session.workspace if isinstance(session.workspace, dict) else {}
@@ -878,17 +907,12 @@ async def update_training_workspace(
     raw_revision = session.workspace_revision
     stored_revision = _valid_workspace_revision(raw_revision)
     current_revision = _effective_workspace_revision(stored_revision, workspace)
-    if data.revision != current_revision:
+    if expected_revision != current_revision:
         raise HTTPException(status_code=409, detail=f"笔记已被其他页面修改（当前 revision={current_revision}），请保留本地稿并合并最新内容")
     revision = current_revision + 1
     updated_at = iso_utc(datetime.now(timezone.utc))
-    payload = {
-        "notes": data.notes,
-        "steps": data.steps,
-        "revision": revision,
-        "updated_at": updated_at,
-        "updated_by": current_user.get("user_id"),
-    }
+    payload.update(revision=revision, updated_at=updated_at, updated_by=user.get("user_id"))
+    session_id = session.id
     revision_condition = (
         TrainingSession.workspace_revision.is_(None) if raw_revision is None
         else TrainingSession.workspace_revision == raw_revision
@@ -909,8 +933,9 @@ async def update_training_workspace(
         raise HTTPException(status_code=409, detail="笔记并发冲突或会话已结束，本地稿未覆盖；请刷新查看最新版本后合并")
     await db.commit()
     return {
-        "session_id": session_id, "notes": payload["notes"],
-        "steps": payload["steps"], "revision": revision,
+        "session_id": session_id, "notes": payload.get("notes") or "",
+        "steps": payload.get("steps") or [], "revision": revision,
+        "references": payload.get("references") or [],
         "updated_at": updated_at, "read_only": False,
     }
 

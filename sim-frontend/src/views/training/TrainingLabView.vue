@@ -271,7 +271,12 @@
             </details>
             <p v-if="!currentStepGuide">保存笔记和步骤后，可结束并回看本次实训。</p>
           </div>
-          <el-button type="primary" plain @click="askAboutCurrentStep">{{ nextWorkspaceStep ? '填入本步问题' : '填入实训进度问题' }}</el-button>
+          <div v-if="isCurrentPatrol" class="v7b-actions">
+            <el-button type="primary" @click="goDevices">{{ patrolTarget ? `观察 ${patrolTarget.hostname} 接口` : '去拓扑选设备' }}</el-button>
+            <el-button v-if="patrolTarget" @click="goTopology">看巡检拓扑</el-button>
+            <el-button v-if="patrolTarget && isAdmin && currentSession.mode_facts?.deploy_mode === 'simulated'" @click="goPatrolDeploy">准备模拟变更</el-button>
+          </div>
+          <el-button v-else type="primary" plain @click="askAboutCurrentStep">{{ nextWorkspaceStep ? '填入本步问题' : '填入实训进度问题' }}</el-button>
         </section>
         <details class="session-facts">
           <summary>会话与环境信息 · {{ teachingLabel(currentSession) }} · {{ deviceTagLabelFor(currentSession) }}</summary>
@@ -373,9 +378,27 @@
               </div>
             </template>
           </el-alert>
+          <section v-if="workspaceReferences.length" aria-label="已保存巡检依据">
+            <h4>已保存巡检依据</h4>
+            <ul>
+              <li v-for="record in workspaceReferences" :key="`${record.kind}-${record.source_id}-${record.interface || ''}`">
+                <strong>{{ record.device_name }}<template v-if="record.interface"> · {{ record.interface }}</template></strong>
+                <template v-if="record.kind === 'observation'">
+                  <span> · {{ record.address || '本次未取得地址' }} · {{ record.state || '本次未取得状态' }} · {{ observationModeLabel(record.mode) }}<template v-if="record.completeness === 'partial'"> · 部分采集</template></span>
+                  <span> · 观察 #{{ record.source_id }} · {{ record.source === 'server_observed' ? '工作台采集' : '采集来源未确认' }} · {{ formatApiTime(record.time) }}</span>
+                  <el-button link type="primary" @click="openPatrolObservation(record)">查看当时观察</el-button>
+                </template>
+                <template v-else>
+                  <span> · {{ record.result === 'no_readback' ? '模拟已完成，未取得设备回读' : '模拟任务失败' }}</span>
+                  <span> · 任务 #{{ record.source_id }} · {{ formatApiTime(record.time) }}</span>
+                  <el-button v-if="isAdmin" link type="primary" @click="openPatrolTask(record.source_id)">查看当时任务</el-button>
+                </template>
+              </li>
+            </ul>
+          </section>
           <div class="workspace-grid">
               <div>
-                <div class="workspace-label">我的笔记</div>
+                <div class="workspace-label">{{ isCurrentPatrol || workspaceReferences.length ? '我的判断' : '我的笔记' }}</div>
                 <el-input
                   v-model="workspaceNotes"
                   type="textarea"
@@ -737,6 +760,14 @@
         </div>
       </template>
     </el-dialog>
+    <el-dialog v-model="patrolObservationOpen" title="当时的接口观察" width="min(600px, 92vw)" append-to-body>
+      <p v-if="patrolObservationLoading">正在读取原记录</p>
+      <el-alert v-else-if="patrolObservationError" :title="patrolObservationError" type="warning" :closable="false" />
+      <template v-else-if="patrolObservation">
+        <p>观察 #{{ patrolObservation.id }} · {{ observationModeLabel(patrolObservation.mode) }} · {{ formatApiTime(patrolObservation.collected_at) }}</p>
+        <pre class="conflict-pre">{{ patrolObservation.raw_excerpt || '该记录未保留命令回显。' }}</pre>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -748,11 +779,12 @@ import { notifyRequestError, requestErrorMessage } from '../../utils/requestErro
 import { browserSession, browserSessionRevision } from '../../stores/browserSession'
 import { renderMarkdown } from '../../utils/markdownLite'
 import { formatApiTime } from '../../utils/datetime'
+import { observationModeLabel } from '../../utils/display'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import StepVerificationPanel from '../../components/training/StepVerificationPanel.vue'
 import KnowledgeDocumentReader from '../../components/KnowledgeDocumentReader.vue'
 import { getKnowledgeCatalog, type KnowledgeDocument } from '../../api/knowledge'
-import { getEnvironments, type EnvironmentRecord, type EnvironmentDevice } from '../../api/trust'
+import { getEnvironments, getObservation, type ObservationRecord, type EnvironmentRecord, type EnvironmentDevice } from '../../api/trust'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 import { useSnapshotRequest } from '../../composables/useSnapshotRequest'
 import {
@@ -761,7 +793,7 @@ import {
   getTrainingHint, getTrainingReport, generateTrainingReport, getTrainingWorkspace, updateTrainingWorkspace,
   logOperation, completeSession, abandonSession,
   deleteSession, injectFaults, resolveFault, getSessionFaults,
-  bindLabEnvironment,
+  bindLabEnvironment, type PatrolReference,
 } from '../../api/training'
 import { getTopologies, getDevices, type DeviceRecord } from '../../api/device'
 import { useLabContextStore } from '../../stores/labContext'
@@ -802,7 +834,7 @@ interface Lab {
   is_sandbox: boolean
   mode_facts?: ModeFacts
   content_version?: string
-  environment_spec?: { prerequisites?: string[]; sources?: string[]; trust_environment_id?: number; supports_binding?: boolean; devices?: { role: string }[] }
+  environment_spec?: { kind?: string; prerequisites?: string[]; sources?: string[]; trust_environment_id?: number; supports_binding?: boolean; devices?: { role: string }[] }
   availability?: { state: string; label: string; detail: string }
   created_at: string
 }
@@ -1000,6 +1032,7 @@ function bindLabContext(lab: Lab, sessionId: number, session?: Session) {
     topologyId: lab.topology_id,
     labSteps: sessionObjectiveSteps(session, lab),
     modeFacts: session?.mode_facts || lab.mode_facts,
+    patrol: patrolCourse(lab, session),
   })
 }
 
@@ -1089,9 +1122,68 @@ function goTopology() {
 }
 
 function goDevices() {
+  if (isCurrentPatrol.value) {
+    const target = patrolTarget.value
+    if (!target) return goTopology()
+    showSessionDialog.value = false
+    router.push({ path: '/devices', query: { observe_device: target.id } })
+    return
+  }
   showSessionDialog.value = false
   router.push('/devices')
 }
+
+function patrolCourse(lab: Lab | null, session?: Session | null) {
+  const spec = session?.content_snapshot?.environment_spec as { kind?: string } | undefined
+  return (spec?.kind || lab?.environment_spec?.kind) === 'workflow_demo'
+}
+
+const isCurrentPatrol = computed(() => patrolCourse(currentLab.value, currentSession.value))
+const patrolTarget = computed(() => labCtx.patrol?.sessionId === currentSession.value?.id ? labCtx.patrol?.device : null)
+const workspaceReferences = ref<PatrolReference[]>([])
+const patrolObservationOpen = ref(false)
+const patrolObservationLoading = ref(false)
+const patrolObservationError = ref('')
+const patrolObservation = ref<ObservationRecord | null>(null)
+let patrolReadRequest = 0
+
+function goPatrolDeploy() {
+  const sessionId = currentSession.value?.id
+  const deviceId = patrolTarget.value?.id
+  if (!isAdmin.value || !sessionId || !deviceId) return
+  showSessionDialog.value = false
+  void router.push({ path: '/deploy', query: { device_id: deviceId, patrol_session: sessionId } })
+}
+
+function openPatrolTask(taskId: number) {
+  showSessionDialog.value = false
+  void router.push({ path: '/approvals', query: { task_id: taskId, view: 'result', return_session: currentSession.value?.id } })
+}
+
+async function openPatrolObservation(record: PatrolReference) {
+  const request = ++patrolReadRequest
+  const sessionId = currentSession.value?.id
+  const owns = () => request === patrolReadRequest && sessionId === currentSession.value?.id && patrolObservationOpen.value
+  patrolObservationOpen.value = true
+  patrolObservationLoading.value = true
+  patrolObservation.value = null
+  patrolObservationError.value = ''
+  try {
+    const observation = await getObservation(record.source_id)
+    if (observation.device_id !== record.device_id) throw new Error('观察设备与保存的记录不一致')
+    if (owns()) patrolObservation.value = observation
+  } catch (error) {
+    if (owns()) patrolObservationError.value = requestErrorMessage(error, '原记录暂不可读。') + ' 可继续查阅已保存摘要。'
+  } finally {
+    if (owns()) patrolObservationLoading.value = false
+  }
+}
+
+watch(() => currentSession.value?.id, () => {
+  workspaceReferences.value = []
+  patrolObservationOpen.value = false
+  patrolReadRequest++
+}, { flush: 'sync' })
 
 function goWebSSH() {
   showSessionDialog.value = false
@@ -1261,10 +1353,9 @@ async function loadWorkspace(sessionId: number, restoreDraft = true) {
   workspaceLoading.value = true
   workspaceError.value = ''
   try {
-    const res = await getTrainingWorkspace(sessionId) as unknown as {
-      notes: string; steps: Array<Record<string, any>>; revision: number; updated_at: string; read_only: boolean
-    }
+    const res = await getTrainingWorkspace(sessionId)
     if (!owns()) return
+    workspaceReferences.value = res.references || []
     const server = { revision: res.revision || 0, notes: res.notes || '', steps: normalizeWorkspaceSteps(res.steps || []) }
     const draft = restoreDraft && !res.read_only ? drafts.training[sessionId] : undefined
     const savedContent = workspaceContent(server.notes, server.steps)
@@ -1322,10 +1413,9 @@ async function saveWorkspace() {
     if (!owns()) return
     if (error?.response?.status === 409) {
       try {
-        const latest = await getTrainingWorkspace(sessionId) as unknown as {
-          notes: string; steps: Array<Record<string, any>>; revision: number
-        }
+        const latest = await getTrainingWorkspace(sessionId)
         if (!owns()) return
+        workspaceReferences.value = latest.references || []
         workspaceConflict.value = { revision: latest.revision || 0, notes: latest.notes || '', steps: latest.steps || [] }
       } catch {
         if (!owns()) return

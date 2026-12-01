@@ -41,10 +41,13 @@ from modules.ai_text.models import AILog  # noqa: E402
 from modules.system.models import SystemConfig, BackgroundTask  # noqa: E402
 from modules.trust.models import EnvironmentProfile, ReadOnlyObservation  # noqa: E402
 from modules.training.models import LabStatus, TrainingLab  # noqa: E402
+from modules.training.builtin_catalog import workflow_demo_lab  # noqa: E402
+from modules.training.catalog_migration import digest  # noqa: E402
 from engines.sim_topology import DEMO_LINKS, DEMO_MANAGEMENT  # noqa: E402
 
 TOPOLOGY_NAME = "模拟实训拓扑"
 LAB_TITLE = "模拟网络巡检实训"
+PREVIOUS_DEMO_DIGEST = "5c8876f75bf492a4aec6a00050c8c77a9b54f79e84a8113d751b489dc5493977"
 
 DEVICE_PLAN = [
     (name, address, DeviceType.ROUTER, "NE40E", "core") if name.startswith("R-")
@@ -138,7 +141,6 @@ async def main() -> int:
             await db.execute(select(TrainingLab).where(TrainingLab.title == LAB_TITLE))
         ).scalar_one_or_none()
         if lab is None:
-            from modules.training.builtin_catalog import workflow_demo_lab
             demo = workflow_demo_lab()
             from modules.auth.models import User
             user = (await db.execute(select(User).order_by(User.id).limit(1))).scalar_one_or_none()
@@ -157,9 +159,13 @@ async def main() -> int:
             )
             db.add(lab)
             print(f"[seed] 实训 Lab 已创建 title={LAB_TITLE} instructor_id={instructor_id}")
+        elif lab.topology_id == topology.id and digest(lab) == PREVIOUS_DEMO_DIGEST:
+            demo = workflow_demo_lab()
+            lab.objectives = demo["objectives"]
+            lab.content_version = demo["content_version"]
+            print("[seed] 巡检课程引导已更新，新会话使用新版。")
         else:
             print(f"[seed] 实训 Lab 已存在 id={lab.id}，跳过")
-
         await db.commit()
 
     await close_db()
@@ -170,7 +176,7 @@ async def main() -> int:
     else:
         print("  部署者可在本机根目录 .env 查看管理员账号信息。")
     print("  登录后从「工作台」点「入门巡检」，查看拓扑并选择一台设备。")
-    print("  在「设备」做「只读观察」，记录接口与观察时间，再保存实训笔记并回到历史检查。")
+    print("  打开「只读观察」，采集接口状态并记入巡检。保存判断后，从会话历史检查。")
     return 0
 
 

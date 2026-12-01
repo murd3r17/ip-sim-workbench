@@ -1,5 +1,5 @@
 """Declared record source, never a name/mode heuristic or deletion permission."""
-BUSINESS_SOURCES=frozenset({'manual','ai','template','training','rollback','capture','deploy'})
+BUSINESS_SOURCES=frozenset({'manual','ai','template','training','rollback','capture','deploy','patrol'})
 TEST_SOURCES=frozenset({'test','test_fixture','acceptance_test','ui_test'})
 
 

@@ -29,6 +29,7 @@
     </PageHeader>
 
     <el-alert v-if="topologyLoadError" :title="topologyLoadError" type="error" :closable="false" show-icon />
+    <el-alert v-if="patrolSelectionLost" title="原巡检设备已不在当前拓扑，请重新选择。" type="warning" :closable="false" show-icon />
     <div class="topology-context">
       <div class="topology-counts">
         <label v-if="topologies.length" class="topology-picker">
@@ -259,6 +260,7 @@ async function handleTopologyCommand(command: string) {
 const route = useRoute()
 const labCtx = useLabContextStore()
 const copilot = useAiCopilotStore()
+const patrolSelectionLost = ref(false)
 
 function selectGraphNode(node: GraphNode) {
   selectedNode.value = node
@@ -268,6 +270,8 @@ function selectGraphNode(node: GraphNode) {
     hostname: node.label,
     mgmt_ip: node.mgmt_ip,
   })
+  labCtx.selectPatrolDevice(topologyId.value, { id: deviceId, hostname: node.label, mgmt_ip: node.mgmt_ip })
+  patrolSelectionLost.value = false
   copilot.setSelection({
     kind: 'device',
     id: deviceId,
@@ -275,7 +279,7 @@ function selectGraphNode(node: GraphNode) {
     detail: node.mgmt_ip || '',
   })
   // At this breakpoint the assistant overlays the topology and device actions.
-  if (!copilot.open && !window.matchMedia('(max-width: 900px)').matches) copilot.setOpen(true)
+  if (!labCtx.patrol && !copilot.open && !window.matchMedia('(max-width: 900px)').matches) copilot.setOpen(true)
 }
 
 function openSelectedWebSSH() {
@@ -408,6 +412,10 @@ const loadTopology = async () => {
     if (epoch !== topologyLoadEpoch) return
     topologies.value = options
     if (!options.length) {
+      if (labCtx.patrol?.device) {
+        labCtx.selectPatrolDevice(labCtx.patrol.topologyId, null)
+        patrolSelectionLost.value = true
+      }
       topologyId.value = 0
       clearTopologyView()
       topologyLoadError.value = ''
@@ -420,6 +428,10 @@ const loadTopology = async () => {
       ? options.find(item => item.id === preferred)
       : null
     const chosen = matched || withDevices[0] || options[0]
+    if (labCtx.patrol?.device && labCtx.patrol.topologyId !== chosen.id) {
+      labCtx.selectPatrolDevice(labCtx.patrol.topologyId, null)
+      patrolSelectionLost.value = true
+    }
     if (topologyId.value !== chosen.id) {
       clearTopologyView()
     }
@@ -436,8 +448,12 @@ const loadTopology = async () => {
 
     const graph = toTopologyGraph(devices, links)
     nodes.value = graph.nodes
-    if (selectedNode.value) {
-      selectedNode.value = nodes.value.find(node => node.id === selectedNode.value?.id) || null
+    const patrolDevice = labCtx.patrol?.topologyId === chosen.id ? labCtx.patrol.device : null
+    const selectedId = selectedNode.value?.id || patrolDevice?.id
+    selectedNode.value = nodes.value.find(node => Number(node.id) === Number(selectedId)) || null
+    if (patrolDevice && !nodes.value.some(node => Number(node.id) === patrolDevice.id)) {
+      labCtx.selectPatrolDevice(chosen.id, null)
+      patrolSelectionLost.value = true
     }
 
     runtimeCheck.value = latestCheck
