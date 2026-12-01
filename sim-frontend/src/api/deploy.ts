@@ -90,6 +90,7 @@ export const createDeployBatch = (data: {
   planned_at?: string
   engine?: string
   items: DeployBatchItem[]
+  patrol_session_id?: number
 }, silent = false) => request.post<DeployBatchRecord, DeployBatchRecord>('/deploy/batches', data, { silent })
 
 export const getDeployBatches = () => request.get<DeployBatchRecord[], DeployBatchRecord[]>('/deploy/batches')

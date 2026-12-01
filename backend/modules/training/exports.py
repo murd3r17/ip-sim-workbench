@@ -88,6 +88,20 @@ def render_learning_record(data: dict) -> str:
         lines.append(f"- {name} · {marked}")
     if not objectives:
         lines.append("没有可核对的课程步骤。")
+    if workspace.get("references"):
+        lines.extend(["", "## 已保存巡检依据", ""])
+        for ref in workspace["references"]:
+            device = " ".join(ref["device_name"].splitlines())
+            when = ref.get("time") or "时间未记录"
+            if ref["kind"] == "observation":
+                origin = {"sim": "模拟设备", "real": "实机采集"}.get(ref.get("mode"), "来源未确认")
+                scope = " · 部分采集" if ref.get("completeness") == "partial" else ""
+                address = ref.get("address") or "本次未取得地址"
+                state = ref.get("state") or "本次未取得状态"
+                lines.append(f"- 观察 #{ref['source_id']} · {device} · {ref['interface']} · {address} · {state} · {when} · {origin}{scope}")
+            else:
+                result = "模拟已完成，未取得设备回读" if ref["result"] == "no_readback" else "模拟任务失败"
+                lines.append(f"- 任务 #{ref['source_id']} · {device} · {result} · {when}")
     if logs:
         lines.extend(["", "## 保存的观察与操作", ""])
         for log in logs:

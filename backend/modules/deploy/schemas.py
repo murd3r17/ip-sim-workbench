@@ -1,5 +1,5 @@
 """配置下发模块Schema"""
-from pydantic import BaseModel, ConfigDict, field_serializer, field_validator, computed_field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, computed_field
 from typing import Optional, List
 from datetime import datetime
 
@@ -81,6 +81,7 @@ class DeployBatchCreateRequest(BaseModel):
     planned_at: Optional[UtcDatetime] = None
     engine: str = "netmiko"
     items: List[DeployBatchItemRequest]
+    patrol_session_id: int | None = Field(default=None, gt=0)
 
     @field_validator("name")
     @classmethod

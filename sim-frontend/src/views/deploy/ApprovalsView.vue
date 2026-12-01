@@ -133,7 +133,9 @@
       <p v-if="verifyReport?.mode === 'simulated'" class="verify-tip">这次执行是模拟演练。设备配置未写入，因此没有设备回读可以核对。</p>
       <p v-else-if="verifyReport?.verification === 'passed'" class="verify-tip">本任务的设备回读已与预期配置比对。可在「配置版本」查看同一任务的备份和变更记录。</p>
       <template #footer>
-        <el-button v-if="verifiedTaskId" @click="openChangeRecord">查看变更记录</el-button>
+        <el-button v-if="patrolResultSession" type="primary" :loading="patrolSaving" :disabled="patrolSaved" @click="recordPatrolResult">{{ patrolSaved ? '已记入' : '记入本次巡检' }}</el-button>
+        <el-button v-if="patrolSaved || route.query.return_session" @click="returnToPatrol">返回巡检</el-button>
+        <el-button v-if="verifiedTaskId && !route.query.return_session" @click="openChangeRecord">查看变更记录</el-button>
         <el-button @click="verifyVisible = false">关闭</el-button>
       </template>
     </el-dialog>
@@ -204,6 +206,9 @@ import { deployNextAction, deployTaskStatusLabel as statusLabel, executionModeLa
 import RecordOriginFilter from '../../components/RecordOriginFilter.vue'
 import {filterByRecordOrigin} from '../../utils/recordOrigin'
 import { useAiCopilotStore } from '../../stores/aiCopilot'
+import { useLabContextStore } from '../../stores/labContext'
+import { addPatrolReference } from '../../api/training'
+import { useCurrentUser } from '../../composables/useCurrentUser'
 
 interface DeployTaskRow {
   record_origin?: string
@@ -246,6 +251,48 @@ const verifyVisible = ref(false)
 const verifyReport = ref<any>(null)
 const verifyTitle = ref('验证报告')
 const verifiedTaskId = ref<number | null>(null)
+const verifiedDeviceId = ref<number | null>(null)
+const verifiedPatrolId = ref<number | null>(null)
+const labCtx = useLabContextStore()
+const { isAdmin } = useCurrentUser()
+const patrolSaving = ref(false)
+const patrolSaved = ref(false)
+const patrolResultSession = computed(() => {
+  const patrol = labCtx.patrol
+  return isAdmin.value && labCtx.isActive && patrol?.device &&
+    !route.query.return_session && patrol.sessionId === verifiedPatrolId.value &&
+    patrol.device.id === verifiedDeviceId.value && verifyReport.value?.mode === 'simulated'
+    ? patrol.sessionId : undefined
+})
+
+function returnToPatrol() {
+  const sessionId = patrolResultSession.value || Number(route.query.return_session)
+  if (Number.isSafeInteger(sessionId) && sessionId > 0) {
+    verifyVisible.value = false
+    void router.push({ path: '/training', query: { session_id: sessionId } })
+  }
+}
+
+async function recordPatrolResult() {
+  const sessionId = patrolResultSession.value
+  const taskId = verifiedTaskId.value
+  const deviceId = verifiedDeviceId.value
+  if (!sessionId || !taskId || !deviceId || patrolSaving.value) return
+  const stillCurrent = () => route.path === '/approvals' && patrolResultSession.value === sessionId &&
+    verifiedTaskId.value === taskId && verifyVisible.value
+  patrolSaving.value = true
+  try {
+    const saved = await addPatrolReference(sessionId, { kind: 'change', source_id: taskId, device_id: deviceId }, stillCurrent)
+    if (saved && stillCurrent()) {
+      patrolSaved.value = true
+      ElMessage.success(`任务 #${taskId} 已记入巡检 #${sessionId}`)
+    }
+  } catch (error) {
+    if (stillCurrent()) notifyRequestError(error, '未能记入巡检，请重试')
+  } finally {
+    patrolSaving.value = false
+  }
+}
 
 const PENDING_STATUSES = ['pending', 'awaiting_confirmation', 'confirmed', 'deploying', 'verifying']
 const CONFIRMABLE = ['pending', 'awaiting_confirmation']
@@ -349,23 +396,29 @@ const execute = async (row: DeployTaskRow) => {
 }
 
 /** 验证执行回读；终态只读取已保存结果，不重新触发写操作。 */
-const verify = async (row: DeployTaskRow) => {
+const verify = async (row: Pick<DeployTaskRow, 'id' | 'status' | 'device_id'>, savedOnly = false) => {
+  const origin = route.fullPath
   actingId.value = row.id
   try {
     const terminal = ['success', 'failed', 'rolled_back'].includes(row.status)
-    const report: any = terminal ? null : await verifyDeployTask(row.id)
+    const report: any = terminal || savedOnly ? null : await verifyDeployTask(row.id)
     const saved = await getDeployTask(row.id)
+    if (route.path !== '/approvals' || route.fullPath !== origin) return
+    const simulatedComplete = (saved as any).execution_mode === 'simulated' && saved.status === 'success'
     verifyReport.value = {
       ...(report || {
         mode: (saved as any).execution_mode || 'unknown',
         verification: savedVerificationState(saved),
-        result: saved.status,
+        result: simulatedComplete ? 'no_readback' : saved.status,
         rollback: saved.status === 'rolled_back' ? 'rolled_back' : saved.error_message === 'UnsupportedRestoreError' ? 'rollback_unsupported' : undefined,
       }),
       verify_diff: saved.verify_diff, error_message: saved.error_message,
     }
     verifyTitle.value = `验证报告 · 任务 #${row.id}（${deviceName(row.device_id)}）`
     verifiedTaskId.value = row.id
+    verifiedDeviceId.value = row.device_id
+    verifiedPatrolId.value = saved.patrol_session_id ?? null
+    patrolSaved.value = false
     detailVisible.value = false
     verifyVisible.value = true
     if (allowedFilters.includes(saved.status)) statusFilter.value = saved.status
@@ -408,7 +461,16 @@ const cancel = async (row: DeployTaskRow) => {  try {
 function openLinkedTask() {
   if (route.path !== '/approvals') return
   const id = Number(route.query.task_id)
-  if (Number.isSafeInteger(id) && id > 0) void openDetail({ id })
+  if (!Number.isSafeInteger(id) || id < 1) return
+  if (route.query.view === 'result') {
+    void getDeployTask(id).then(task => {
+      if (route.path === '/approvals' && Number(route.query.task_id) === id && route.query.view === 'result') {
+        void verify({ id, status: task.status, device_id: task.device_id }, true)
+      }
+    }).catch(error => notifyRequestError(error, '无法读取原任务，巡检保留了已保存的结果'))
+  } else {
+    void openDetail({ id })
+  }
 }
 watch(() => route.query.status, () => {
   statusFilter.value = statusFilterFromRoute()

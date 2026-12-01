@@ -39,6 +39,16 @@ async function sessionHeaders(page: Page) {
   return { Origin: origin, 'X-Workbench-CSRF': session.csrf_token, 'X-Workbench-Session': session.session_id }
 }
 
+async function closeActivePatrols(page: Page) {
+  const headers = await sessionHeaders(page)
+  const labs = await (await page.request.get('/api/v1/training/labs', { headers })).json()
+  const lab = labs.find((item: { title: string }) => item.title === '模拟网络巡检实训')
+  const sessions = await (await page.request.get('/api/v1/training/sessions?status=in_progress', { headers })).json()
+  for (const row of sessions.filter((item: { lab_id: number }) => item.lab_id === lab.id)) {
+    expect((await page.request.post(`/api/v1/training/sessions/${row.id}/abandon`, { headers })).ok()).toBeTruthy()
+  }
+}
+
 test('管理员可从导航打开 V7 的 18 个页面', async ({ page }) => {
   await login(page)
   await expect(page.locator('#main-content')).toBeVisible()
@@ -250,6 +260,7 @@ test('模拟配置任务确认后才能执行，报告说明为何没有设备�
 
 test('顶部实训入口打开同一会话并保留终端连接', async ({ page }) => {
   await login(page)
+  await closeActivePatrols(page)
   await page.getByRole('menuitem', { name: '实训', exact: true }).click()
   const lab = page.getByRole('row').filter({ hasText: '模拟网络巡检实训' }).first()
   const started = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/training/sessions'
@@ -310,6 +321,98 @@ test('顶部实训入口打开同一会话并保留终端连接', async ({ page 
   } finally {
     await revisit.close()
   }
+})
+
+test('首页巡检保留设备、接口依据和模拟变更的同一任务', async ({ page }, testInfo) => {
+  test.setTimeout(90_000)
+  await login(page)
+  const headers = await sessionHeaders(page)
+  await closeActivePatrols(page)
+  const devices = await (await page.request.get('/api/v1/devices', { headers })).json()
+  const device = devices.find((item: { hostname: string }) => item.hostname === 'R-2')
+  await page.getByRole('button', { name: '入门巡检', exact: true }).click()
+  const started = page.waitForResponse(response => response.url().endsWith('/api/v1/training/sessions') &&
+    response.request().method() === 'POST' && response.ok())
+  await page.getByRole('button', { name: '开始巡检', exact: true }).last().click()
+  const { id } = await (await started).json()
+  const session = page.getByRole('dialog', { name: new RegExp(`实训会话 #${id} ·`) })
+  await session.getByRole('button', { name: '去拓扑选设备' }).click()
+  await expect(page).toHaveURL(/\/topology/)
+  const node = page.getByText('R-2', { exact: true }).last()
+  await node.click()
+  await expect(page.getByText('已高亮 R-2，仍显示全部设备')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('01-拓扑选中设备.png') })
+  await page.getByRole('button', { name: '只读观察', exact: true }).click()
+  const drawer = page.locator('.el-drawer')
+  await expect(drawer).toContainText('只读观察 · R-2')
+  await expect(drawer.getByRole('button', { name: '记入本次巡检', exact: true })).toHaveCount(0)
+  const collected = page.waitForResponse(response => response.url().endsWith('/api/v1/trust/observations') &&
+    response.request().method() === 'POST' && response.ok())
+  await drawer.getByRole('button', { name: '采集只读事实' }).click()
+  const observation = await (await collected).json()
+  expect(observation.device_id).toBe(device.id)
+  const evidence = drawer.getByRole('button', { name: '记入本次巡检', exact: true }).first()
+  await evidence.click()
+  await expect(drawer.getByRole('button', { name: '已记入' })).toBeDisabled()
+  await page.screenshot({ path: testInfo.outputPath('02-接口观察已记入巡检.png') })
+  await drawer.getByRole('button', { name: '返回实训写判断' }).click()
+  const references = session.getByRole('region', { name: '已保存巡检依据' })
+  await expect(references).toContainText(`观察 #${observation.id}`)
+  await expect(references).toContainText('R-2')
+  const notes = session.getByPlaceholder('记录当前现象、判断和下一步。保存后刷新页面也能继续。')
+  await notes.fill('这次记录中可查看接口状态，业务可达性需单独验证。')
+  await session.getByRole('button', { name: '保存笔记/步骤' }).click()
+  await expect(session.getByText('已保存', { exact: true })).toBeVisible()
+  const workspacePath = `/api/v1/training/sessions/${id}/workspace`
+  const workspace = await (await page.request.get(workspacePath, { headers })).json()
+  expect(workspace.references).toHaveLength(1)
+  expect(workspace.references[0]).toMatchObject({ source_id: observation.id, device_id: device.id, time: observation.collected_at })
+  const duplicate = await page.request.post(`${workspacePath}/references`, { headers, data: {
+    kind: 'observation', source_id: observation.id, device_id: device.id, interface: workspace.references[0].interface, revision: workspace.revision,
+  } })
+  expect(await duplicate.json()).toMatchObject({ revision: workspace.revision })
+
+  await session.getByRole('button', { name: '准备模拟变更' }).click()
+  await expect(page.getByText(`本次模拟变更将关联巡检 #${id}。`)).toBeVisible()
+  await page.getByPlaceholder('输入VRP配置命令...').fill('interface LoopBack0\n description PATROL_TEST\nquit')
+  const queued = page.waitForResponse(response => response.url().endsWith('/api/v1/deploy/batches') &&
+    response.request().method() === 'POST' && response.ok())
+  await page.getByRole('button', { name: '提交待确认', exact: true }).click()
+  const batch = await (await queued).json()
+  const task = batch.items[0]
+  const detail = page.getByRole('dialog', { name: `任务 #${task.id} 详情` })
+  await expect(detail).toBeVisible()
+  await detail.getByRole('button', { name: '确认变更', exact: true }).click()
+  await detail.getByRole('button', { name: '执行', exact: true }).click()
+  await detail.getByRole('button', { name: '确认演练结果', exact: true }).click()
+  const report = page.getByRole('dialog', { name: new RegExp(`验证报告 · 任务 #${task.id}`) })
+  await expect(report).toContainText('未回读（模拟模式）')
+  await report.getByRole('button', { name: '记入本次巡检' }).click()
+  await expect(report.getByRole('button', { name: '已记入' })).toBeDisabled()
+  await report.getByRole('button', { name: '返回巡检' }).click()
+  await expect(references).toContainText(`任务 #${task.id}`)
+  await expect(references).toContainText('模拟已完成，未取得设备回读')
+  const completed = page.waitForResponse(response => response.url().endsWith(`/training/sessions/${id}/complete`) && response.ok())
+  await session.getByRole('button', { name: '结束实训', exact: true }).click()
+  await page.getByRole('button', { name: '确定', exact: true }).click()
+  await completed
+  await expect(session).toBeHidden()
+  await page.goto('/training')
+  await page.getByRole('row').filter({ has: page.getByRole('cell', { name: String(id), exact: true }) })
+    .getByRole('button', { name: '查看', exact: true }).click()
+  await expect(notes).toHaveValue('这次记录中可查看接口状态，业务可达性需单独验证。')
+  await references.getByRole('button', { name: '查看当时观察' }).click()
+  const original = page.getByRole('dialog', { name: '当时的接口观察' })
+  await expect(original).toContainText(`观察 #${observation.id}`)
+  await page.screenshot({ path: testInfo.outputPath('03-历史打开当时观察.png') })
+  await original.locator('button.el-dialog__headerbtn').click()
+  const verifyWrites: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/deploy\/tasks\/.*\/(verify|execute|confirm)/.test(request.url())) verifyWrites.push(request.url())
+  })
+  await references.getByRole('button', { name: '查看当时任务' }).click()
+  await expect(report).toContainText('未回读（模拟模式）')
+  expect(verifyWrites).toHaveLength(0)
 })
 
 test('受控挂起的助手请求及时出现停止入口并可取消', async ({ page }) => {

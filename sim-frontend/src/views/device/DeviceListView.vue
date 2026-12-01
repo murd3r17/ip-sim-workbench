@@ -20,12 +20,13 @@
           v-if="labCtx.hasLab && labCtx.sessionId"
           @click="router.push({ path: '/training', query: { session_id: String(labCtx.sessionId) } })"
         >返回实训</el-button>
+        <el-button v-if="labCtx.isActive && labCtx.patrol" @click="returnToPatrolTopology">返回巡检拓扑</el-button>
         <span class="table-hint">{{ deviceLoadError ? '设备列表暂不可用' : `显示 ${filteredDevices.length} / ${devices.length} 台` }}</span>
       </div>
     </div>
 
     <el-alert v-if="deviceLoadError" :title="deviceLoadError" type="error" :closable="false" show-icon><el-button @click="loadDevices">重试设备列表</el-button></el-alert>
-    <el-alert v-else-if="linkedDeviceMissing" title="指定设备已不在设备列表。请从下方选择要观察的设备。" type="warning" :closable="false" show-icon />
+    <el-alert v-else-if="linkedDeviceMissing" :title="labCtx.patrol ? '巡检设备已不在列表，请返回拓扑重新选择。' : '指定设备已不在设备列表。请从下方选择要观察的设备。'" type="warning" :closable="false" show-icon />
     <el-alert v-if="healthResult" :type="healthProblems.length ? 'warning' : 'info'" :title="healthTitle" :closable="true" show-icon @close="healthResult = null">
       <ul v-if="healthProblems.length" class="device-check-errors">
         <li v-for="row in healthProblems" :key="row.device_id ?? row.hostname">
@@ -129,6 +130,7 @@
         <div class="v7b-actions" style="margin: 4px 0 10px">
           <el-button type="primary" :disabled="!observationDevice" :loading="observing" @click="runObservation">采集只读事实</el-button>
           <el-button @click="loadRecentObservations">最近证据</el-button>
+          <el-button v-if="labCtx.isActive && labCtx.patrol" @click="returnToPatrolTopology">返回巡检拓扑</el-button>
           <el-button v-if="observationEnvironment && isAdmin" @click="runPreflight">环境预检</el-button>
         </div>
         <el-alert v-if="preflightText" :title="preflightText" :type="preflightReady ? 'success' : 'warning'" :closable="false" show-icon />
@@ -149,7 +151,17 @@
               <el-table-column prop="name" label="接口" min-width="150" />
               <el-table-column label="状态" width="110"><template #default="{ row }">{{ interfaceStateLabel(row.state) }}</template></el-table-column>
               <el-table-column prop="address" label="地址" min-width="130" />
+              <el-table-column v-if="canRecordPatrol" label="巡检" min-width="148">
+                <template #default="{ row }">
+                  <el-button link type="primary" :disabled="patrolSaving || savedPatrolRows.has(row.name)" @click="recordPatrol(row.name)">
+                    {{ savedPatrolRows.has(row.name) ? '已记入' : '记入本次巡检' }}
+                  </el-button>
+                </template>
+              </el-table-column>
             </el-table>
+            <p v-if="canRecordPatrol">记入会话 #{{ labCtx.patrol?.sessionId }} · {{ observationDevice?.hostname }} · {{ formatApiTime(observation.collected_at) }}</p>
+            <el-alert v-if="patrolError" :title="patrolError" type="warning" :closable="false" />
+            <el-button v-if="savedPatrolRows.size && canRecordPatrol" type="primary" plain @click="returnToPatrol">返回实训写判断</el-button>
           </div>
           <div v-if="observation.facts.peers?.length" class="facts">
             <h4>OSPF 邻居</h4>
@@ -205,6 +217,7 @@ import { useAiCopilotStore } from '../../stores/aiCopilot'
 import { useLabContextStore } from '../../stores/labContext'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 import { requestErrorMessage } from '../../utils/requestError'
+import { addPatrolReference } from '../../api/training'
 import AdminAction from '../../components/AdminAction.vue'
 import PageHeader from '../../components/v7b/PageHeader.vue'
 import { createObservation, evaluateOspf, getEnvironments, getObservations, preflightEnvironment, type EnvironmentRecord, type ObservationRecord, type PreflightResult } from '../../api/trust'
@@ -246,6 +259,46 @@ const search = ref('')
 const statusFilter = computed(() => route.query.status === 'online' || route.query.status === 'offline' ? route.query.status : '')
 const hasDeviceFilter = computed(() => Boolean(search.value.trim() || statusFilter.value))
 const requestedDeviceId = computed(() => Number(route.query.observe_device))
+const patrolSaving = ref(false)
+const patrolError = ref('')
+const savedPatrolRows = ref(new Set<string>())
+const canRecordPatrol = computed(() => {
+  const row = observation.value
+  return labCtx.isActive && !!row && labCtx.patrol?.device?.id === row.device_id &&
+    row.action_id === 'interface_brief' && ['complete', 'partial'].includes(row.completeness)
+})
+
+function returnToPatrolTopology() {
+  if (labCtx.patrol) void router.push({ path: '/topology', query: { topology_id: labCtx.patrol.topologyId } })
+}
+
+function returnToPatrol() {
+  if (labCtx.patrol) void router.push({ path: '/training', query: { session_id: labCtx.patrol.sessionId } })
+}
+
+async function recordPatrol(name: string) {
+  const patrol = labCtx.patrol
+  const row = observation.value
+  if (!patrol || !row || !canRecordPatrol.value || patrolSaving.value) return
+  const epoch = observationEpoch
+  const stillCurrent = () => route.path === '/devices' && epoch === observationEpoch && labCtx.isActive &&
+    labCtx.patrol?.sessionId === patrol.sessionId && labCtx.patrol?.device?.id === row.device_id
+  patrolError.value = ''
+  patrolSaving.value = true
+  try {
+    const saved = await addPatrolReference(patrol.sessionId, {
+      kind: 'observation', source_id: row.id, device_id: row.device_id, interface: name,
+    }, stillCurrent)
+    if (saved && stillCurrent()) {
+      savedPatrolRows.value.add(name)
+      ElMessage.success(`已将 ${name} 记入巡检 #${patrol.sessionId}`)
+    }
+  } catch (error) {
+    if (stillCurrent()) patrolError.value = requestErrorMessage(error, '未能记入巡检，请重试')
+  } finally {
+    if (epoch === observationEpoch) patrolSaving.value = false
+  }
+}
 const linkedDeviceMissing = computed(() => !loading.value && requestedDeviceId.value > 0 && !devices.value.some(device => device.id === requestedDeviceId.value))
 const emptyDeviceText = computed(() => deviceLoadError.value || (hasDeviceFilter.value
   ? '当前筛选没有匹配设备。可清除筛选查看完整列表。'
@@ -335,6 +388,9 @@ function openLinkedObservation() {
   if (route.path !== '/devices' || !Number.isSafeInteger(id) || id < 1) return
   if (showObservation.value && observationDeviceId.value === id) return
   const device = devices.value.find(item => item.id === id)
+  if (!device && labCtx.patrol?.device?.id === id && !deviceLoadError.value) {
+    labCtx.selectPatrolDevice(labCtx.patrol.topologyId, null)
+  }
   if (device) {
     observationAction.value = route.query.observe_action === 'ospf_peer' ? 'ospf_peer' : 'interface_brief'
     void openObservation(device)
@@ -392,6 +448,9 @@ function invalidateObservation() {
   observationEpoch++
   historyRequest++
   observing.value = false
+  patrolSaving.value = false
+  patrolError.value = ''
+  savedPatrolRows.value = new Set()
 }
 
 function resetObservation() {

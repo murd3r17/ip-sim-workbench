@@ -136,8 +136,46 @@ export function generateTrainingReport(
 
 
 /** B-10：读取实训连续任务（笔记/步骤），刷新可恢复。 */
+export interface PatrolReference {
+  kind: 'observation' | 'change'
+  source_id: number
+  device_id: number
+  device_name: string
+  time?: string
+  mode: string
+  interface?: string
+  address?: string
+  state?: string
+  source?: string
+  completeness?: string
+  result?: string
+}
+
+interface TrainingWorkspace {
+  notes: string
+  steps: Record<string, unknown>[]
+  revision: number
+  updated_at: string
+  read_only: boolean
+  references?: PatrolReference[]
+}
+
 export function getTrainingWorkspace(sessionId: number) {
-  return request.get(`/training/sessions/${sessionId}/workspace`, { silent: true })
+  return request.get<TrainingWorkspace, TrainingWorkspace>(`/training/sessions/${sessionId}/workspace`, { silent: true })
+}
+
+export async function addPatrolReference(
+  sessionId: number,
+  reference: Pick<PatrolReference, 'kind' | 'source_id' | 'device_id' | 'interface'>,
+  stillCurrent: () => boolean,
+) {
+  const workspace = await getTrainingWorkspace(sessionId)
+  if (!stillCurrent()) return
+  return request.post<TrainingWorkspace, TrainingWorkspace>(
+    `/training/sessions/${sessionId}/workspace/references`,
+    { ...reference, revision: workspace.revision },
+    { silent: true },
+  )
 }
 
 /** B-10：保存笔记/步骤；revision 冲突时后端返回 409。 */

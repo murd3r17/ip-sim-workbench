@@ -12,6 +12,7 @@ from modules.deploy.vrp_validator import RiskLevel, VRPValidator
 from modules.deploy.config_verifier import ConfigVerifier, UnsupportedRestoreError
 from modules.device.models import Device, DeviceStatus, TopologyVersion
 from modules.device.service import DeviceService
+from modules.training.patrol import TASK_ORIGIN, patrol_resource
 
 logger = get_logger("deploy")
 
@@ -104,6 +105,7 @@ class DeployService:
         engine: str,
         operator_id: int,
         operator_username: str = "",
+        patrol_session_id: int | None = None,
     ) -> dict:
         """创建具名父任务和每设备独立执行项，不连接或操作设备。"""
         devices: dict[int, Device] = {}
@@ -137,9 +139,16 @@ class DeployService:
             )
             db.add(task)
             await db.flush()
+            if patrol_session_id:
+                await AuditService.log(
+                    db, operator_id, operator_username, "deploy", TASK_ORIGIN, patrol_resource(patrol_session_id),
+                    str(task.id), {"session_id": patrol_session_id, "task_id": task.id, "device_id": task.device_id},
+                    commit=False,
+                )
             await AuditService.log(
                 db, operator_id, operator_username, "deploy", "deploy_task_created", "deploy_task", str(task.id),
                 {"task_id": task.id, "device_id": task.device_id, "batch_id": batch.id, "result": "pending"},
+                commit=False,
             )
             results.append({
                 "id": task.id, "device_id": task.device_id, "hostname": devices[task.device_id].hostname,
@@ -613,9 +622,11 @@ class DeployService:
         if not lock or lock.task_id != task.id:
             raise ValueError("当前任务没有设备写锁")
 
-        await DeployService._claim_task(db, task, DeployStatus.CONFIRMED, DeployStatus.DEPLOYING)
-
         settings = get_settings()
+        batch = await db.get(DeployBatch, task.batch_id) if task.batch_id else None
+        if batch and batch.source == "patrol" and not settings.deploy_simulate_only:
+            raise ValueError("巡检任务只允许模拟执行。请恢复模拟模式或取消任务。")
+        await DeployService._claim_task(db, task, DeployStatus.CONFIRMED, DeployStatus.DEPLOYING)
         # AF-02：在做出任何设备动作之前固化本次模式，失败/部分执行也能解释
         task.execution_mode = "simulated" if settings.deploy_simulate_only else "real"
         await db.commit()

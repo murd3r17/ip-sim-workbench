@@ -1,7 +1,7 @@
 """实训模块Schema"""
 import re
 from pydantic import BaseModel, Field, field_validator
-from typing import Optional, List
+from typing import Optional, List, Literal
 
 from modules.training.models import LabStatus
 
@@ -214,6 +214,15 @@ class TrainingWorkspaceResponse(BaseModel):
     revision: int = 0
     updated_at: str = ""
     read_only: bool = False
+    references: list[dict] = Field(default_factory=list)
+
+
+class PatrolReferenceRequest(BaseModel):
+    kind: Literal["observation", "change"]
+    source_id: int = Field(gt=0)
+    device_id: int = Field(gt=0)
+    interface: str | None = Field(default=None, min_length=1, max_length=128)
+    revision: int = Field(ge=0)
 
 
 class TrainingReportResponse(BaseModel):

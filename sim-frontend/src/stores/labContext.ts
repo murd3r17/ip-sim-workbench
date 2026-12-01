@@ -45,6 +45,7 @@ export const useLabContextStore = defineStore('labContext', () => {
   const labTitle = ref(get<string>('title') || '')
   const topologyId = ref(get<number>('topo'))
   const device = ref(get<LabDeviceRef>('device'))
+  const patrol = ref(get<{ sessionId: number; topologyId: number; device: LabDeviceRef | null }>('patrol'))
   const alarm = ref(get<LabAlarmRef>('alarm'))
   // 实验步骤（实训引导用）：[{id,name,goal,config_hint,verify_command,verify_contains}]
   const labSteps = ref<any[]>(get<any[]>('steps') || [])
@@ -90,6 +91,7 @@ export const useLabContextStore = defineStore('labContext', () => {
     topologyId?: number | null
     labSteps?: any[]
     modeFacts?: any
+    patrol?: boolean
     status?: string
   }) {
     sessionId.value = payload.sessionId
@@ -99,6 +101,14 @@ export const useLabContextStore = defineStore('labContext', () => {
     topologyId.value = payload.topologyId ?? null
     labSteps.value = payload.labSteps || []
     modeFacts.value = payload.modeFacts || null
+    if (payload.patrol && payload.topologyId) {
+      if (patrol.value?.sessionId !== payload.sessionId || patrol.value.topologyId !== payload.topologyId) {
+        patrol.value = { sessionId: payload.sessionId, topologyId: payload.topologyId, device: null }
+      }
+    } else {
+      patrol.value = null
+    }
+    save('patrol', patrol.value)
     save('session', sessionId.value)
     save('lab', labId.value)
     save('title', labTitle.value)
@@ -109,7 +119,7 @@ export const useLabContextStore = defineStore('labContext', () => {
 
     const copilot = useAiCopilotStore()
     copilot.linkLab(payload.sessionId)
-    copilot.setOpen(true)
+    if (!payload.patrol) copilot.setOpen(true)
   }
 
   function setTopology(id: number | null) {
@@ -121,6 +131,12 @@ export const useLabContextStore = defineStore('labContext', () => {
     device.value = dev
     save('device', dev)
     if (dev) syncCopilotDevice()
+  }
+
+  function selectPatrolDevice(topologyId: number, target: LabDeviceRef | null) {
+    if (!isActive.value || patrol.value?.sessionId !== sessionId.value || patrol.value?.topologyId !== topologyId) return
+    patrol.value = { ...patrol.value, device: target }
+    save('patrol', patrol.value)
   }
 
   function setAlarm(a: LabAlarmRef | null) {
@@ -137,7 +153,8 @@ export const useLabContextStore = defineStore('labContext', () => {
     topologyId.value = null
     labSteps.value = []
     modeFacts.value = null
-    for (const key of ['session', 'status', 'lab', 'title', 'topo', 'steps', 'modes']) save(key, null)
+    patrol.value = null
+    for (const key of ['session', 'status', 'lab', 'title', 'topo', 'steps', 'modes', 'patrol']) save(key, null)
     const copilot = useAiCopilotStore()
     if ((copilot.notes || '').startsWith('当前实训：')) copilot.setNotes('')
   }
@@ -155,6 +172,8 @@ export const useLabContextStore = defineStore('labContext', () => {
     labTitle,
     topologyId,
     device,
+    patrol,
+    selectPatrolDevice,
     alarm,
     labSteps,
     modeFacts,

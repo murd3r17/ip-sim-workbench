@@ -41,6 +41,7 @@
               />
             </el-select>
           </el-form-item>
+          <p v-if="patrolSession">本次模拟变更将关联巡检 #{{ patrolSession }}。</p>
           <el-form-item label="AI 需求">
             <el-input
               v-model="aiIntent"
@@ -468,11 +469,13 @@ const handleDeploy = async () => {
   const submissionPath = route.fullPath
   draft.submitting = true
   draft.submitError = ''
+  const linkedPatrol = patrolSession.value
   let batch
   try {
     batch = await createDeployBatch({
       name: draft.form.name.trim() || `配置任务 ${new Date().toLocaleString()}`,
       source: 'manual', engine: draft.form.engine,
+      patrol_session_id: linkedPatrol,
       items: draft.form.device_ids.map(device_id => ({ device_id, config_content: draft.form.config_content })),
     }, true)
   } catch (error) {
@@ -491,7 +494,7 @@ const handleDeploy = async () => {
   aiReviewResult.value = null
   if (!viewActive || router.currentRoute.value.fullPath !== submissionPath || activeTab.value !== 'deploy') return
   const task = batch.items?.length === 1 ? batch.items[0] : undefined
-  if (task) await router.push({ path: '/approvals', query: { task_id: String(task.id) } })
+  if (task) await router.push({ path: '/approvals', query: { task_id: String(task.id), patrol_session: linkedPatrol } })
   else {
     activeTab.value = 'tasks'
     await router.push({ path: '/deploy', query: { tab: 'tasks', batch_id: String(batch.id) } })
@@ -1015,6 +1018,23 @@ watch(
 watch(() => route.query.device_id, id => {
   if (route.path === '/deploy' && activeTab.value === 'deploy') prefillDevice(Number(id), true)
 })
+
+const patrolSession = computed(() => {
+  const patrol = labCtx.patrol
+  if (!labCtx.isActive || !patrol?.device || Number(route.query.patrol_session) !== patrol.sessionId ||
+    Number(route.query.device_id) !== patrol.device.id) return undefined
+  return deployForm.value.device_ids.length === 1 && deployForm.value.device_ids[0] === patrol.device.id
+    ? patrol.sessionId
+    : undefined
+})
+
+watch(patrolSession, (next, previous) => {
+  if (previous && !next && route.path === '/deploy' && route.query.patrol_session) {
+    const { patrol_session: _patrol, ...query } = route.query
+    void router.replace({ path: '/deploy', query })
+    ElMessage.info('目标已变更，当前草稿已解除巡检关联。')
+  }
+}, { flush: 'sync' })
 
 useAutoRefresh(loadTasks, 20000)
 
