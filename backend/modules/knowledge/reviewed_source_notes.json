@@ -26,6 +26,16 @@
     "reviewed_at": "2026-11-15"
   },
   {
+    "id": "bfd-asynchronous-session-display",
+    "filename": "14-vrf配置bfd联动与vrrp原理.md",
+    "match": "Session Detect Mode : Asynchronous Mode Without Echo Function",
+    "title": "从接收方判读异步 BFD 检测时间",
+    "content": "异步模式下，本端检测对端的超时阈值等于对端通告的 Detect Mult 乘以对端向本端的协商发送间隔。该间隔在本端是 Actual Rx Interval。回显中的 Local Detect Multi 是本端通告给对端的倍数，用于对端的计算。两端倍数碰巧相同时，单份回显的数值无法区分方向。业务中断时长另用业务探测测量。",
+    "reference": "RFC 5880 §6.8.4，Asynchronous mode",
+    "url": "https://datatracker.ietf.org/doc/html/rfc5880#section-6.8.4",
+    "reviewed_at": "2026-12-04"
+  },
+  {
     "id": "reviewed-bfd-detection-modes",
     "filename": "huawei-b09-c027.md",
     "source_page": 1140,

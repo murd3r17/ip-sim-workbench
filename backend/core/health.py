@@ -106,6 +106,9 @@ async def _probe_knowledge() -> dict:
             "provider": khealth.get("provider") or settings.knowledge_provider,
             "document_count": khealth.get("document_count") or 0,
             "workspace_slug": khealth.get("workspace_slug") or settings.knowledge_workspace_slug,
+            "material_source": khealth.get("material_source"),
+            "active_edition": khealth.get("active_edition"),
+            "original_quote_status": khealth.get("original_quote_status"),
         }
         if not available and khealth.get("error"):
             result["reason"] = "knowledge_probe_failed"

@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import get_settings
 from core.logger import get_logger
-from modules.deploy.models import DeployBatch, DeployTask, DeployStatus, ChangeLevel, ConfigTemplate, ConfigVersion, DeviceWriteLock
+from modules.deploy.models import DeployBatch, DeployBatchSubmission, DeployTask, DeployStatus, ChangeLevel, ConfigTemplate, ConfigVersion, DeviceWriteLock
 from modules.auth.service import AuditService
 from modules.deploy.vrp_validator import RiskLevel, VRPValidator
 from modules.deploy.config_verifier import ConfigVerifier, UnsupportedRestoreError
@@ -95,6 +95,50 @@ class DeployService:
 
     @staticmethod
     async def create_batch(
+        db: AsyncSession, *, idempotency_key: str | None = None, actor: dict | None = None, **kwargs,
+    ) -> dict:
+        from fastapi import HTTPException
+        from modules.deploy.batch_submission import digest, recover, scope
+        submission = None
+        try:
+            if idempotency_key:
+                if not actor or actor["user_id"] != kwargs["operator_id"]:
+                    raise HTTPException(403, "提交身份不匹配")
+                planned_at = kwargs.get("planned_at")
+                payload = {key: kwargs.get(key) for key in ("name", "description", "source", "engine", "patrol_session_id")}
+                payload["planned_at"] = planned_at.isoformat() if planned_at else None
+                payload["items"] = [{key: getattr(item, key, None) for key in ("device_id", "config_content", "template_id")}
+                                    for item in kwargs["items"]]
+                input_hash = digest(payload)
+                submission = DeployBatchSubmission(operator_id=actor["user_id"], idempotency_key=idempotency_key,
+                                                   input_hash=input_hash, authorization_scope=scope(actor))
+                db.add(submission)
+                try:
+                    # The unique INSERT serializes workers before validation or task creation.
+                    # This row is never committed separately from its batch and audit records.
+                    await db.flush()
+                except IntegrityError:
+                    await db.rollback()
+                    if await db.get(DeployBatchSubmission, (actor["user_id"], idempotency_key)) is None:
+                        raise
+                    return await recover(db, idempotency_key, actor, input_hash=input_hash)
+            result = await DeployService._create_batch(db, submission=submission, **kwargs)
+            if idempotency_key:
+                result.update(idempotency_key=idempotency_key, replayed=False)
+            return result
+        except BaseException:
+            # Includes cancellation before commit; after a lost commit acknowledgement,
+            # rollback cannot erase the committed receipt and the same key recovers it.
+            await db.rollback()
+            raise
+
+    @staticmethod
+    async def recover_batch(db: AsyncSession, key: str, actor: dict) -> dict:
+        from modules.deploy.batch_submission import recover
+        return await recover(db, key, actor)
+
+    @staticmethod
+    async def _create_batch(
         db: AsyncSession,
         *,
         name: str,
@@ -106,6 +150,7 @@ class DeployService:
         operator_id: int,
         operator_username: str = "",
         patrol_session_id: int | None = None,
+        submission: DeployBatchSubmission | None = None,
     ) -> dict:
         """创建具名父任务和每设备独立执行项，不连接或操作设备。"""
         devices: dict[int, Device] = {}
@@ -126,6 +171,8 @@ class DeployService:
         )
         db.add(batch)
         await db.flush()
+        if submission is not None:
+            submission.batch_id = batch.id
         transaction_id = str(uuid.uuid4())[:12]
         results = []
         for item in items:

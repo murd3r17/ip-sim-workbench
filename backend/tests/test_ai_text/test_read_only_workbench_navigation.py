@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from modules.ai_text import router
-from modules.ai_text.question_intent import read_only_workbench_answer, workflow_question
+from modules.ai_text.question_intent import previous_citation_status_question, read_only_workbench_answer, workflow_question
 from modules.ai_text.skills import select_skill
 from tests.test_c3_request_api import api_case, events
 
@@ -52,9 +52,75 @@ def test_readonly_workflow_is_named_before_knowledge_retrieval(route, question, 
     ('/monitor', '请按教材解释 OSPF 邻居状态和百秒采样的关系，给出处。'),
     ('/knowledge', '请用原书原句查找“包含邻居保持时间和计数的那一行”出现在哪一页。'),
     ('/config-versions', '请现在读取 R4 的接口摘要。'),
+    ('/dashboard', '为什么聚合口仍可能转发？请两句话回答，并附可靠出处。'),
+    ('/dashboard', '快速生成树切换后，备用端口怎么回到转发？回答时给一个出处。'),
+    ('/knowledge', '如果对端策略不同，成员端口还能成为 Selected 吗？请简要回复并标注来源。'),
+    ('/dashboard', '上一条回答提到了生成树。备用端口现在仍可转发吗？能给依据的出处吗？'),
 ])
 def test_other_intents_do_not_get_canned_navigation(route, question):
     assert not read_only_workbench_answer(question, route)
+
+
+@pytest.mark.parametrize('question', [
+    '上一回复的引用 [1] 仍能查看吗？',
+    '上次回答的来源，还能打开吗？',
+    '这条引用已经撤权了吗？',
+    '引用［2］是哪一版？',
+    '助手里的引用可以打开吗？',
+])
+def test_previous_citation_status_requires_an_identifiable_reference_and_access_question(question):
+    assert previous_citation_status_question(question)
+    assert workflow_question(question, '/dashboard') == 'copilot_citation_return'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', ['/chat', '/chat/stream'])
+@pytest.mark.parametrize('ticket', ['', '仅按我给的样例。', '原工单是本轮唯一依据。'])
+async def test_source_limited_reports_and_technical_questions_reach_the_expected_model_scope(
+        api_case, monkeypatch, path, ticket):
+    client, headers, provider, retrieval = api_case
+    drafts = []
+    retrieval.return_value = [{'filename': '课例.md', 'text': 'AGGREGATION_SOURCE_TEST_MARKER'}]
+
+    async def generate(prompt, system=None):
+        provider.calls += 1
+        drafts.append((prompt, system))
+        yield {'kind': 'content', 'text': '本机替身结果。'}
+
+    monkeypatch.setattr(provider, 'stream_parts', generate)
+    question = (
+        '当班工单样例只写着甲路由器看到乙的 OSPF 邻居为 Full，没附乙侧回显，'
+        f'也没有业务探测。{ticket}我可以确认什么？还要补哪些证据？'
+        if ticket else
+        '两条链路都是物理 Up 时，为什么 LACP 仍可能只选一条转发？'
+        'Selected 与 Unselected 有什么区别？请用三句话回答，有出处就标出。'
+    )
+    request_id = uuid4().hex
+    response = await client.post('/api/v1/ai/copilot' + path, headers=headers, json={
+        'request_id': request_id, 'context': {'route': '/dashboard', 'selection': 'UNRELATED_BOARD_SELECTION'},
+        'message': question, 'page_data': 'UNRELATED_SNAPSHOT',
+        'history': [{'role': 'assistant', 'content': 'UNRELATED_HISTORY'}],
+    })
+    assert response.status_code == 200, response.text
+    history = await client.get(f'/api/v1/ai/copilot/requests/{request_id}', headers=headers)
+    saved = history.json()['response']
+    assert saved['answer'] == '本机替身结果。'
+    assert saved['trace']['model_calls'] == 1 and saved['trace']['tool_dispatch_attempts'] == 0
+    prompt, system = drafts.pop()
+    assert question in prompt
+    if ticket:
+        retrieval.assert_not_awaited()
+        assert saved['knowledge_status'] == 'not_requested' and saved['sources'] == []
+        assert '建议补查的证据要写成待获取' in system
+        assert not any(text in prompt for text in ('AGGREGATION_SOURCE_TEST_MARKER', 'UNRELATED_BOARD_SELECTION',
+                                                   'UNRELATED_SNAPSHOT', 'UNRELATED_HISTORY'))
+    else:
+        retrieval.assert_awaited_once()
+        assert saved['knowledge_status'] == 'ok' and len(saved['sources']) == 1
+        assert 'AGGREGATION_SOURCE_TEST_MARKER' in prompt
+    visible = (response.json()['answer'] if path == '/chat' else
+               ''.join(frame['text'] for frame in events(response) if frame['type'] == 'token'))
+    assert visible == saved['answer']
 
 
 @pytest.mark.asyncio

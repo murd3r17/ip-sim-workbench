@@ -67,7 +67,16 @@ export interface DashboardSummary {
   services: {
     database: { status: string }
     llm: { status: string; provider?: string; model?: string; config_source?: string; checked_at?: string | null }
-    knowledge: { status: string; provider?: string; available?: boolean; document_count?: number; workspace?: string }
+    knowledge: {
+      status: string
+      provider?: string
+      available?: boolean
+      document_count?: number
+      workspace?: string
+      material_source?: 'mounted' | 'bundled' | 'workspace' | 'none' | null
+      active_edition?: string | null
+      original_quote_status?: { state: 'ready' | 'unmounted' | 'index_needed'; scan_available: boolean } | null
+    }
   }
   risks: {
     pending_approval: number

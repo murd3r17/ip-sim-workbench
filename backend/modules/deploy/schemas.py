@@ -75,6 +75,7 @@ class DeployBatchItemRequest(BaseModel):
 
 
 class DeployBatchCreateRequest(BaseModel):
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     name: str
     description: Optional[str] = None
     source: str = "manual"

@@ -65,6 +65,18 @@ def test_ah_whole_packet_shorthand_keeps_mutable_header_exception_separate():
     assert not prepare_sources([hit(text, 'unrelated.md')])[0].get('reviewed_notes')
 
 
+def test_bfd_asynchronous_sample_attaches_direction_note_to_its_actual_output_only():
+    filename = "14-vrf配置bfd联动与vrrp原理.md"
+    sample = "Session Detect Mode  : Asynchronous Mode Without Echo Function\nLocal Detect Multi : 3"
+    source = prepare_sources([hit(sample, filename)])[0]
+    note = next(n for n in source['reviewed_notes'] if n['id'] == 'bfd-asynchronous-session-display')
+    assert source['content'] == sample
+    assert note['content'] in source['prompt_text']
+    assert '对端通告的 Detect Mult' in note['content']
+    assert not prepare_sources([hit(sample, 'unrelated.md')])[0].get('reviewed_notes')
+    assert not prepare_sources([hit('Local Detect Multi : 3', filename)])[0].get('reviewed_notes')
+
+
 def test_source_nat_direction_does_not_exclude_port_translation_modes():
     text = '源NAT技术只对报文的源地址进行转换。'
     source = prepare_sources([hit(text, '03-nat技术概述与源nat目的nat双向nat技术.md')])[0]

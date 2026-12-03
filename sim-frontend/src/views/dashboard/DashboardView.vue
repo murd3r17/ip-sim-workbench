@@ -2,10 +2,11 @@
   <div class="dashboard-shell v7b-page">
     <PageHeader
       title="工作台"
-      subtitle="查看设备、拓扑与待处理工作，随时向右侧助手提问。"
+      subtitle="实训从入门巡检开始。也可以查看设备、拓扑和待处理工作。"
     >
       <template #actions>
         <el-button :loading="loading" @click="loadSummary">刷新状态</el-button>
+        <el-button :aria-expanded="copilot.open" aria-controls="workbench-assistant" @click="openAssistant">打开助手</el-button>
         <el-button @click="router.push('/devices')">去设备</el-button>
         <el-button type="primary" @click="goTraining">{{ labCtx.isActive ? '继续实训' : summary?.training?.intro_lab_id ? '入门巡检' : '进入实训' }}</el-button>
       </template>
@@ -23,7 +24,7 @@
         <div v-if="summary.device_mode === 'sim' || summary.device_mode === 'ssh'" class="service-item" role="status" aria-label="设备接入模式">
           <span class="service-label">设备接入</span>
           <strong>{{ summary.device_mode === 'sim' ? '模拟演练' : 'SSH 接入' }}</strong>
-          <small v-if="summary.device_mode === 'sim'" class="service-label">模拟连通结果用于实训</small>
+          <small v-if="summary.device_mode === 'sim'" class="service-label">设备状态和连通结果由模拟器提供</small>
         </div>
         <div class="service-item">
           <span class="service-label">上次记录可达</span>
@@ -32,32 +33,36 @@
           </strong>
         </div>
         <div class="service-item">
-          <span class="service-label">模型连通性</span>
-          <strong :title="summary.services.llm.model || '模型未配置'" :class="statusClass(summary.services.llm.status)">{{ summary.services.llm.status === 'healthy' ? '可连接' : serviceLabel(summary.services.llm.status) }}</strong>
+          <span class="service-label">助手模型</span>
+          <strong :title="summary.services.llm.model || undefined" :class="statusClass(summary.services.llm.status)">{{ modelStatus }}</strong>
+          <small v-if="summary.services.llm.status === 'healthy'" class="service-label">
+            接口探测通过 · 对话生成未验证
+          </small>
           <small v-if="summary.services.llm.checked_at" class="service-label" :title="formatApiTime(summary.services.llm.checked_at)">{{ formatTime(summary.services.llm.checked_at, true) }} 探测</small>
-          <el-button v-else-if="isAdmin && summary.services.llm.status === 'disabled'" link type="primary" @click="router.push('/system/config')">配置模型</el-button>
-          <small v-else-if="summary.services.llm.status === 'disabled'" class="service-label">教材可用 · 模型请联系管理员</small>
+          <router-link v-if="isAdmin && summary.services.llm.status === 'disabled'" class="overview-link" to="/system/config">配置模型</router-link>
+          <small v-else-if="summary.services.llm.status === 'disabled'" class="service-label">需要模型时请联系管理员</small>
         </div>
-        <div class="service-item" style="cursor: pointer" title="点击进入知识库管理" @click="router.push('/knowledge')">
-          <span class="service-label">知识库</span>
-          <strong :class="statusClass(summary.services.knowledge.status)">
-            {{
-              summary.services.knowledge.available === false
-                ? '不可用'
-                : summary.services.knowledge.status === 'not_checked'
-                  ? '待检查'
-                  : summary.services.knowledge.provider || serviceLabel(summary.services.knowledge.status)
-            }}
-            <template v-if="summary.services.knowledge.document_count != null">
-              <small class="kb-count"> · {{ summary.services.knowledge.document_count }} 篇</small>
-            </template>
+        <router-link class="service-item service-link" to="/knowledge">
+          <span class="service-label">知识库 · 打开资料</span>
+          <strong :title="summary.services.knowledge.active_edition || undefined" :class="statusClass(summary.services.knowledge.status)">
+            {{ materialStatus }}
           </strong>
+          <small v-if="summary.services.knowledge.document_count != null" class="service-label">
+            {{ summary.services.knowledge.document_count }} 条目录 · {{ summary.services.knowledge.available ? '检索可用' : '检索不可用' }}
+          </small>
+        </router-link>
+        <div class="service-item">
+          <span class="service-label">教材原页</span>
+          <strong>{{ originalPageStatus }}</strong>
         </div>
         <div class="service-item clock">
           <span class="service-label">系统时间</span>
           <strong>{{ currentTime }}</strong>
         </div>
       </div>
+      <small v-if="serviceHealthError" class="service-label service-feedback" role="status">
+        服务状态刷新失败。可重试，已有状态保留上次结果。
+      </small>
     </div>
 
     <div v-if="loading && !summary" class="state-panel">
@@ -280,12 +285,14 @@ import TopologyCanvas from '../../components/TopologyCanvas.vue'
 import PageHeader from '../../components/v7b/PageHeader.vue'
 import { useAutoRefresh } from '../../utils/autoRefresh'
 import { useLabContextStore } from '../../stores/labContext'
+import { useAiCopilotStore } from '../../stores/aiCopilot'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 import { alarmMeasurementLabel, alarmTypeLabel, auditActionLabel, auditModuleLabel, auditResultLabel, deployTaskStatusLabel, severityLabel, taskStatusLabel } from '../../utils/display'
 import { toTopologyGraph } from '../../utils/topologyCanvas'
 
 const router = useRouter()
 const labCtx = useLabContextStore()
+const copilot = useAiCopilotStore()
 const { isAdmin } = useCurrentUser()
 const deployQueue = { path: '/deploy', query: { tab: 'tasks' } }
 const confirmationQueue = { path: '/approvals', query: { status: 'awaiting_review' } }
@@ -305,6 +312,7 @@ function alarmBrief(alarm: DashboardAlarm) {
 const summary = ref<DashboardSummary | null>(null)
 const loading = ref(false)
 const error = ref('')
+const serviceHealthError = ref(false)
 const topologyGraph = shallowRef<(ReturnType<typeof toTopologyGraph> & { id: number }) | null>(null)
 const topologyError = ref(false)
 let checkingServices = false
@@ -448,9 +456,12 @@ async function loadServiceHealth() {
   checkingServices = true
   try {
     const services = await getDashboardServices()
-    if (dashboardActive && summary.value) summary.value.services = services
+    if (dashboardActive && summary.value) {
+      summary.value.services = services
+      serviceHealthError.value = false
+    }
   } catch {
-    // The dashboard and its saved topology remain usable during health checks.
+    if (dashboardActive) serviceHealthError.value = true
   } finally {
     checkingServices = false
   }
@@ -465,10 +476,10 @@ const loadSummary = async () => {
     if (!dashboardActive) return
     if (summary.value) data.services = summary.value.services
     summary.value = data
+    void loadServiceHealth()
     await nextTick()
     renderTrendChart()
     await loadTopologyOverview(summary.value.topology?.id)
-    if (dashboardActive) void loadServiceHealth()
   } catch (cause: unknown) {
     if (!axios.isAxiosError(cause) || cause.response?.status !== 401) error.value = '总览数据加载失败，请检查后端服务后重试。'
   } finally {
@@ -476,10 +487,33 @@ const loadSummary = async () => {
   }
 }
 
-const serviceLabel = (status: string) => ({ healthy: '正常', configured: '已配置', not_configured: '未配置', disabled: '未启用', unavailable: '不可用' }[status] || status)
-const statusClass = (status: string) => ['healthy', 'configured', 'operational', 'success', 'online'].includes(status) ? 'ok-text' : ['not_configured', 'disabled'].includes(status) ? 'muted-text' : 'warn-text'
+const modelStatus = computed(() => ({
+  healthy: '接口已响应', configured: '已配置 · 待探测', disabled: '未配置', unavailable: '接口不可用',
+}[summary.value?.services.llm.status || ''] || '待检查'))
+const materialStatus = computed(() => {
+  const knowledge = summary.value?.services.knowledge
+  if (knowledge?.material_source === 'mounted') return '已挂载教材版次'
+  if (knowledge?.material_source === 'bundled') return '随包整理稿'
+  if (knowledge?.material_source === 'workspace') return '工作区资料'
+  if (knowledge?.status === 'not_configured') return '未配置'
+  if (knowledge?.available === false) return '检索不可用'
+  return knowledge?.available ? '资料可检索' : '待检查'
+})
+const originalPageStatus = computed(() => {
+  const state = summary.value?.services.knowledge.original_quote_status?.state
+  if (state === 'ready') return '已挂载 · 可查原句'
+  if (state === 'index_needed') return '已挂载 · 待建索引'
+  if (state === 'unmounted') return '未挂载'
+  return '待检查'
+})
+const statusClass = (status: string) => status === 'healthy' ? 'ok-text' : ['not_configured', 'disabled'].includes(status) ? 'muted-text' : 'warn-text'
 const taskKindLabel = (kind: string) => ({ deploy: '配置', background: '后台', inspection: '巡检', patrol: '巡检', ai: 'AI', llm: 'AI', training: '实训' }[kind] || kind)
 const formatTime = (value: string, onlyTime = false) => formatApiTime(value, onlyTime ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } : {})
+const openAssistant = async () => {
+  copilot.setOpen(true)
+  await nextTick()
+  document.querySelector<HTMLTextAreaElement>('#workbench-assistant textarea')?.focus()
+}
 const goTraining = () => {
   if (labCtx.isActive && labCtx.sessionId) router.push({ path: '/training', query: { session_id: String(labCtx.sessionId) } })
   else if (summary.value?.training?.intro_lab_id) router.push({ path: '/training', query: { lab_id: String(summary.value.training.intro_lab_id) } })
@@ -548,7 +582,9 @@ onUnmounted(() => {
 .service-strip { display: flex; align-items: center; gap: 20px; min-width: 0; flex-wrap: wrap; row-gap: 10px; }
 .service-item { min-width: 0; }
 .service-item strong { display: block; margin-top: 3px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-.kb-count { font-size: 10.5px; color: var(--v7b-muted); font-weight: 500; }
+.service-link { color: inherit; text-decoration: none; }
+.service-link:hover .service-label, .service-link:focus-visible .service-label { color: var(--v7b-accent); }
+.service-feedback { flex-basis: 100%; }
 .clock { min-width: 150px; }
 .state-panel { min-height: 240px; display: grid; place-items: center; color: var(--v7b-muted); }
 .spinner { width: 18px; height: 18px; border: 2px solid var(--v7b-line-strong); border-top-color: var(--v7b-accent); border-radius: 50%; animation: spin .8s linear infinite; }

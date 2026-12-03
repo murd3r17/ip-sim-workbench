@@ -90,11 +90,31 @@ WORKBENCH_CONTROLS = {
     '助手': ('新建', '历史', '来源', '引用', '查询原回答', '专注展开', '收起'),
 }
 
-_ONLY_PROVIDED = re.compile(
-    r"(?:只|仅)(?:能|许)?(?:依据|根据|基于|使用|参考|分析|按|看|凭|用)\s*"
-    r"(?:(?:以下|下面|下列|以上|上述|所给|给定|我提供|我写|我贴|我这条|本条|这条|这份|这些|该|粘贴|贴出)的?\s*)*"
-    r"(?:工单|回显|样例|样本|材料|拓扑文字|文字拓扑|文字|文本|附件|台账|摘录|观察记录|工作记录|记录|话|[「“\"]|[：:])"
+_SUPPLIED_SOURCE = (
+    r"(?:(?:以下|下面|下列|以上|上述|所给|给定|我(?:刚才|刚|所)?(?:给(?:出)?|提供|写|贴(?:出)?|发(?:来|出)?|提交)|"
+    r"我这条|本条|这条|这份|这些|该|粘贴|贴出)的?\s*)*"
+    r"(?:工单|回显|(?:实验)?(?:样例|样本)|材料|拓扑文字|文字拓扑|文字|文本|附件|台账|摘录|观察记录|工作记录|记录|描述|话)"
 )
+_ONLY_PROVIDED = re.compile(
+    r"(?<!不要)(?<!不必)(?<!无需)(?<!不是)(?<!别)(?:只|仅)(?:能|许)?\s*"
+    r"(?:(?:依据|根据|基于|使用|参考|分析|按|看|凭|用)\s*(?:" + _SUPPLIED_SOURCE + r"|[「“\"]|[：:])"
+    r"|(?:限于|限用|限在)\s*" + _SUPPLIED_SOURCE + r")"
+    r"|(?:以|把)\s*" + _SUPPLIED_SOURCE + r"[^。；，,\n]{0,12}(?:为|当作|作为)\s*(?:本题|本轮)?唯一(?:的)?(?:依据|来源|证据)"
+)
+_HISTORICAL_SOURCE = r"(?:(?:原(?:始|先|来)?|旧|历史|先前|此前|刚才|上次|上一轮|当时)的?\s*)?" + _SUPPLIED_SOURCE
+_SCOPE_ROUND = r"(?:(?:本轮|本题|这轮|这次|此次)的?\s*)?"
+_SCOPE_EVIDENCE = r"(?:结论|判断|分析|复盘)?(?:依据|证据|来源)"
+_DECLARED_PROVIDED = re.compile(
+    rf"(?:(?:证据范围|来源范围|来源限定)\s*[：:]\s*)?"
+    rf"(?:{_HISTORICAL_SOURCE}\s*(?:就是|是|为|作为)\s*{_SCOPE_ROUND}(?:唯一|仅有)(?:的)?{_SCOPE_EVIDENCE}"
+    rf"|{_SCOPE_ROUND}{_SCOPE_EVIDENCE}(?:范围)?\s*(?:仅|只)限(?:于|在)?\s*{_HISTORICAL_SOURCE})"
+)
+_SOURCE_SCOPE_RESET = re.compile(
+    r"(?:^|(?<=[。；;！!\n]))\s*(?:换(?:个|一[个道])(?:题|问题|话题)|另一个问题|新问题|另问|改问)"
+    r"(?=[\s：:，,。；;？！?!]|$)"
+)
+_QUOTED_MATERIAL = re.compile(r'「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"|`[^`\n]*`|(?m:^\s*>[^\n]*)')
+_SCOPE_SENTENCE = re.compile(r"([^。；;！!？?\n]*)(?:([。；;！!？?\n])|$)")
 _SOURCE_DENIAL = r"(?:不要|不用|无需|无须|不必|禁止|别|不)\s*(?:主动|再|尝试|去|另外)?\s*"
 _JOINED_REQUEST = r"\s*(?:或|和|与|及|以及|、)\s*"
 _DEVICE_READ = (
@@ -136,8 +156,11 @@ TEXTBOOK_ONLY_INSTRUCTION = (
     "已知教材有误或有冲突的部分，说明不能据此确认，不把原文错误复述为事实，不把审校补充当教材原文。"
 )
 _PAGE_ONLY = re.compile(r"(?:只|仅)(?:按(?:当前)?(?:页面|界面)说明|(?:解释|说明|看)(?:当前)?(?:页面|界面))|按(?:当前)?(?:页面|界面)说明")
-_PAST_MATERIAL = re.compile(r"(?:刚才|之前|原来的|前面|上面|上一轮|那份|那条).{0,12}(?:工单|样例|样本|回显|记录|拓扑)|(?:工单|样例|回显|文字拓扑).{0,8}(?:的结论|里的|中的|能证明)")
-_FRESH_MATERIAL = re.compile(r"(?:下面|以下|下列|给定|新贴|另一个).{0,16}(?:工单|样例|样本|回显|记录|拓扑|文本)|(?:工单|样例|回显|拓扑|摘录)\s*[：:]|```")
+_PAST_MATERIAL = re.compile(r"(?:刚才|之前|原来的|前面|上面|上一轮|那份|那条).{0,12}(?:工单|样例|样本|回显|记录|拓扑)|"
+                            r"(?:原|旧|历史)工单|(?:工单|样例|回显|文字拓扑).{0,8}(?:的结论|里的|中的|能证明)")
+_FRESH_MATERIAL = re.compile(
+    r"(?:下面|以下|下列|给定|新贴|另一个).{0,16}(?:工单|样例|样本|回显|记录|拓扑|文本)|"
+    r"(?:工单|样例|回显|拓扑|摘录)(?:\s*[：:]|(?:样例)?(?:里|中)?(?:只)?(?:写着|写道|写明|记录了|记载了|注明了))|```")
 _EXPLICIT_NEW_READ = re.compile(rf"(?:请(?:现在|重新|再|实际|改为)?|改为|现在|重新|这次)\s*{_DEVICE_READ}", re.I)
 _NO_REACQUIRE = re.compile(r"(?:别|不要|不必|不用|无需|禁止|不)\s*(?:再|重新|现场|实际)*\s*(?:采集|读取|查询|查设备|采|读)(?=[，。；：？！,.!?;\s]|$)")
 _SAVED_EVIDENCE_ONLY = re.compile(r"(?:只|仅)(?:用|看|按|根据|依据).{0,8}(?:已保存|已有|存档|历史|本轮|这份|这条)(?:的)?(?:观察|回显|结果|记录)")
@@ -156,6 +179,17 @@ def _device_read_denied(text: str) -> bool:
                 or _NO_REACQUIRE.search(text) or _SAVED_EVIDENCE_ONLY.search(text))
 
 
+def _limits_provided_material(text: str) -> bool:
+    if _ONLY_PROVIDED.search(text):
+        return True
+    # A declarative scope must be a complete instruction. Do not interpret
+    # a question about exclusivity or reported speech as the request's scope.
+    for sentence, stop in _SCOPE_SENTENCE.findall(_QUOTED_MATERIAL.sub(' ', text)):
+        if stop not in {'？', '?'} and _DECLARED_PROVIDED.fullmatch(sentence.strip()):
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class EvidenceScope:
     provided_only: bool
@@ -172,7 +206,9 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
     from .question_intent import explicit_device_read, explicit_study, page_operation, saved_record_only, study_followup
     # Commands or pasted records inside a fence cannot change tool permissions.
     text = re.sub(r"```[\s\S]*?(?:```|\Z)", "", message or "")
-    provided = bool(_ONLY_PROVIDED.search(text) or attachment_only(text))
+    scope_parts = _SOURCE_SCOPE_RESET.split(text)
+    scope_text = scope_parts[-1]
+    provided = _limits_provided_material(scope_text) or attachment_only(scope_text)
     knowledge = None
     for clause in re.split(r"[。；;！!？?，,\n]", text):
         if _NO_KNOWLEDGE_LOOKUP.search(clause) or _NO_OTHER_MATERIAL.search(clause):
@@ -191,15 +227,19 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
     previous_material = ""
     # Only explicit references to the previous sample may carry this boundary
     # across a route change. Assistant claims cannot add it or grant a read.
-    relates_to_sample = provided or _PAST_MATERIAL.search(text)
-    if relates_to_sample and not _FRESH_MATERIAL.search(message or "") and not _EXPLICIT_NEW_READ.search(text):
+    relates_to_sample = provided or _PAST_MATERIAL.search(scope_text)
+    if (relates_to_sample and len(scope_parts) == 1 and not _FRESH_MATERIAL.search(message or "")
+            and not _EXPLICIT_NEW_READ.search(text)):
         for item in reversed((history or [])[-12:]):
             if not isinstance(item, dict) or item.get('role') != 'user':
                 continue
             content = str(item.get('content') or '')
             if _EXPLICIT_NEW_READ.search(content):
                 break
-            if _ONLY_PROVIDED.search(re.sub(r"```[\s\S]*?(?:```|\Z)", "", content)) and _FRESH_MATERIAL.search(content):
+            prior_parts = _SOURCE_SCOPE_RESET.split(re.sub(r"```[\s\S]*?(?:```|\Z)", "", content))
+            if len(prior_parts) > 1:
+                break
+            if _limits_provided_material(prior_parts[-1]) and _FRESH_MATERIAL.search(content):
                 previous_material = content
                 break
     provided = provided or bool(previous_material)

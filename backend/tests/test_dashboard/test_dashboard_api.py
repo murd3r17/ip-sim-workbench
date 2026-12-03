@@ -307,6 +307,41 @@ async def test_dashboard_local_knowledge_uses_real_health_without_remote_credent
     assert knowledge["status"] == "healthy"
     assert knowledge["available"] == health["available"]
     assert knowledge["document_count"] == health["document_count"]
+    assert knowledge["material_source"] == "workspace"
+    assert knowledge["active_edition"] is None
+    assert knowledge["original_quote_status"] == {"state": "unmounted", "scan_available": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "edition", "original_state"),
+    [("bundled", None, "unmounted"), ("mounted", "test-edition", "index_needed")],
+)
+async def test_dashboard_services_preserves_knowledge_provenance(
+    client, test_session_factory, local_knowledge_without_remote_credentials, monkeypatch, source, edition, original_state,
+):
+    from unittest.mock import AsyncMock
+
+    probe = AsyncMock(return_value={
+        "available": True, "provider": "local", "document_count": 2,
+        "material_source": source, "active_edition": edition,
+        "original_quote_status": {"state": original_state, "scan_available": False},
+    })
+    monkeypatch.setattr("modules.knowledge.service.KnowledgeService.health_check", probe)
+    async with test_session_factory() as db:
+        user = User(username="dashboard-provenance-user", hashed_password="unused", role=UserRole.USER)
+        db.add(user)
+        await db.commit()
+        headers = {"Authorization": f"Bearer {create_access_token(user.id, user.username, 'user')}"}
+
+    response = await client.get("/api/v1/dashboard/services", headers=headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["knowledge"]["material_source"] == source
+    assert data["knowledge"]["active_edition"] == edition
+    assert data["knowledge"]["original_quote_status"] == {"state": original_state, "scan_available": False}
+    assert data["llm"]["status"] == "disabled"
+    probe.assert_awaited_once()
 
 
 @pytest.mark.asyncio

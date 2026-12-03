@@ -51,6 +51,8 @@ jobs:
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
+      - name: Verify batch submission recovery
+        run: node --test tests/batchSubmission.test.mjs tests/batchSubmissionLifecycle.test.mjs
       - name: Build
         run: npm run build
 

@@ -267,11 +267,24 @@ class KnowledgeService:
             if edition:
                 documents = edition.catalog()
 
+        from .local_provider import LocalKnowledgeProvider
+        material_source = "none"
+        if edition:
+            material_source = "mounted"
+        elif not invalid_edition and isinstance(self.provider, LocalKnowledgeProvider) and self.provider.uses_bundled_corpus:
+            if any(row["id"].startswith("corpus-") for row in documents):
+                material_source = "bundled"
+            elif documents:
+                material_source = "workspace"
+        elif documents:
+            material_source = "workspace"
+
         return _public_inventory({
             "available": search["search_available"],
             "provider": self.provider.name,
             "provider_available": provider_available,
             **search,
+            "material_source": material_source,
             "base_url": "" if self.provider.name == "local" else provider_health.get("base_url") or getattr(settings, "knowledge_base_url", ""),
             "workspace_slug": settings.knowledge_workspace_slug,
             "workspace_id": settings.knowledge_workspace_id,
