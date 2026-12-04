@@ -13,6 +13,8 @@ export interface DeployTaskItem {
 }
 
 export interface DeployBatchRecord {
+  idempotency_key?: string
+  replayed?: boolean
   id: number
   name: string
   source?: string
@@ -83,7 +85,7 @@ export type DeployBatchItem = {
   template_id?: number
 }
 
-export const createDeployBatch = (data: {
+export interface DeployBatchPayload {
   name: string
   description?: string
   source?: 'manual' | 'template' | 'ai'
@@ -91,7 +93,13 @@ export const createDeployBatch = (data: {
   engine?: string
   items: DeployBatchItem[]
   patrol_session_id?: number
-}, silent = false) => request.post<DeployBatchRecord, DeployBatchRecord>('/deploy/batches', data, { silent })
+}
+
+export const createDeployBatch = (data: DeployBatchPayload & { idempotency_key?: string }, silent = false) =>
+  request.post<DeployBatchRecord, DeployBatchRecord>('/deploy/batches', data, { silent })
+
+export const recoverDeployBatch = (key: string) => request.get<DeployBatchRecord, DeployBatchRecord>(
+  `/deploy/batch-submissions/${encodeURIComponent(key)}`, { silent: true })
 
 export const getDeployBatches = () => request.get<DeployBatchRecord[], DeployBatchRecord[]>('/deploy/batches')
 

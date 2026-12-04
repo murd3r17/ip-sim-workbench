@@ -45,6 +45,18 @@ class DeployBatch(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
+class DeployBatchSubmission(Base):
+    """Committed with the batch; no expiry may turn a retry into another batch."""
+    __tablename__ = "deploy_batch_submission"
+
+    operator_id = Column(Integer, ForeignKey("user.id"), primary_key=True)
+    idempotency_key = Column(String(64), primary_key=True)
+    input_hash = Column(String(64), nullable=False)
+    authorization_scope = Column(String(64), nullable=False)
+    batch_id = Column(Integer, ForeignKey("deploy_batch.id"), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
 class DeployTask(Base):
     __tablename__ = "deploy_task"
     __table_args__ = (

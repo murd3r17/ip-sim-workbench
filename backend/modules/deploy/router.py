@@ -53,7 +53,7 @@ async def create_deploy_batch(
     elif data.source == "patrol":
         raise HTTPException(422, "巡检任务需要指定会话")
     try:
-        return await DeployService.create_batch(
+        return redact_payload(await DeployService.create_batch(
             db,
             name=data.name,
             description=data.description,
@@ -64,9 +64,18 @@ async def create_deploy_batch(
             operator_id=current_user["user_id"],
             operator_username=current_user.get("username", ""),
             patrol_session_id=data.patrol_session_id,
-        )
+            idempotency_key=data.idempotency_key,
+            actor=current_user,
+        ))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get("/deploy/batch-submissions/{idempotency_key}", response_model=None)
+async def recover_deploy_batch(idempotency_key: str, db: AsyncSession = Depends(get_async_session),
+                               current_user: dict = Depends(get_current_user)) -> Any:
+    """Read the current user's committed result. A missing result permits no new key."""
+    return await DeployService.recover_batch(db, idempotency_key, current_user)
 
 
 def _task_stage(task: DeployTask) -> str:

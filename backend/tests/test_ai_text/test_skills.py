@@ -1,3 +1,5 @@
+import pytest
+
 from modules.ai_text.skills import select_skill
 
 def test_draft_skill_wins():
@@ -123,12 +125,75 @@ def test_supplied_scope_accepts_text_excerpt_and_quoted_report():
         "只根据我这条话：某台设备可能有问题。别查设备。",
         "只凭“网慢”一句，能定位故障吗？不查询其他资料。",
         "仅根据文字「R1 接到 S1」。不要查其他材料。能否证明两端都 Up？",
+        "样例只写着上周边缘路由器看到 OSPF 邻居为 Full。仅按我给的样例，能确认什么？",
+        "结论仅限于我刚贴的记录：边缘交换机的上联闪断，业务尚未测。",
+        "以上是当班摘录。请以我提供的摘录作为本轮唯一依据，回答状态和缺项。",
     ]
     for text in examples:
         scope = request_evidence_scope(text)
         skill = select_skill(text)
         assert scope.provided_only and not scope.allow_device_reads, text
         assert not skill.needs_knowledge and not skill.tools, text
+
+    assert not request_evidence_scope('不要只按我给的样例，请另查教材解释这是什么机制。').provided_only
+    assert not request_evidence_scope('请先参考我写的工单，再核对其他证据。').provided_only
+
+
+def test_unfenced_ticket_scope_carries_forward_only_its_own_sample():
+    from modules.ai_text.skills import request_evidence_scope
+
+    sample = '工单样例只写着边缘端掉线，没做业务探测。结论仅限于我给的工单。'
+    history = [{'role': 'user', 'content': sample},
+               {'role': 'assistant', 'content': '并未提供探测。'}]
+    scope = request_evidence_scope('那份工单还能确认哪些状态？', history)
+    assert scope.provided_only and scope.previous_material == sample
+    assert not scope.allow_device_reads
+    updated = request_evidence_scope(
+        '另一份工单注明了端口重启后无回显。请仅凭我提供的工单说明。', history
+    )
+    assert updated.provided_only and not updated.previous_material
+
+
+@pytest.mark.parametrize('exclusive,open_scope', [
+    (
+        '工单：值班员看到无线访客掉线，未留信号记录。原工单是本轮唯一依据。还能确认哪些故障细节？',
+        '工单：值班员看到无线访客掉线。原工单不是本轮唯一依据。请另查教材解释漫游和掉线的区别。',
+    ),
+    (
+        '温度从 20 度降到 18 度。上次的实验样本就是这次唯一的判断依据。能填哪项测量结论？',
+        '温度从 20 度降到 18 度。上次的实验样本是这次唯一的判断依据吗？请说明还要查什么。',
+    ),
+    (
+        '值班写的是「变更已批准」。来源范围：本题复盘依据仅限于此前的工作记录。能证明已经执行吗？',
+        '变更教材例题说：“此前的工作记录是唯一依据。”请查教材，解释批准和执行的区别。',
+    ),
+])
+def test_standalone_source_statement_distinguishes_instruction_from_description(exclusive, open_scope):
+    from modules.ai_text.skills import request_evidence_scope
+
+    scope = request_evidence_scope(exclusive)
+    assert scope.provided_only and not scope.allow_device_reads
+    choice = select_skill(exclusive)
+    assert not choice.tools and not choice.needs_knowledge
+    assert not request_evidence_scope(open_scope).provided_only
+
+
+def test_standalone_source_scope_does_not_leak_from_material_or_across_topic_change():
+    from modules.ai_text.skills import request_evidence_scope
+
+    source = '工单：分支地址池只剩一个地址。原工单是本轮唯一依据。可确认什么？'
+    history = [{'role': 'user', 'content': source}]
+    same = request_evidence_scope('原工单能说明终端已拿到地址吗？', history)
+    assert same.provided_only and same.previous_material == source
+    new_question = '换个问题：请查教材，解释地址分配的机制。'
+    assert not request_evidence_scope(new_question, history).provided_only
+    assert not request_evidence_scope(source + '\n' + new_question).provided_only
+    assert not request_evidence_scope('那份工单的数据还能支持什么？', [
+        *history, {'role': 'user', 'content': new_question},
+    ]).previous_material
+    for quoted in ('> 原工单是本轮唯一依据。', '`原工单是本轮唯一依据。`',
+                   '```text\n原工单是本轮唯一依据。\n```'):
+        assert not request_evidence_scope(f'教材示例里的内容：\n{quoted}\n请解释地址池原理。').provided_only
 
 
 def test_implicit_textbook_question_is_separate_from_provided_ticket():

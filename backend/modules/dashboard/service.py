@@ -446,6 +446,9 @@ class DashboardService:
                     "available": khealth.get("status") == "healthy",
                     "document_count": khealth.get("document_count") or 0,
                     "workspace": khealth.get("workspace_slug") or "",
+                    "material_source": khealth.get("material_source"),
+                    "active_edition": khealth.get("active_edition"),
+                    "original_quote_status": khealth.get("original_quote_status"),
                 }
             except Exception:  # noqa: BLE001
                 knowledge_details = {"available": False, "document_count": 0, "error": True}

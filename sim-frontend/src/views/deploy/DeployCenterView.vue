@@ -25,7 +25,14 @@
           </template>
         </el-alert>
         <el-form :model="deployForm" label-width="100px" class="deploy-form">
-          <el-alert v-if="drafts.deploy.submitError" class="draft-alert" :title="drafts.deploy.submitError" type="warning" :closable="false" show-icon>
+          <el-alert v-if="recoveredBatch && !pendingSubmission" class="draft-alert" type="success" :closable="false"
+            :title="`原提交已确认：配置批次 #${recoveredBatch.id}。当前草稿仍保留，再次提交会创建新批次。`">
+            <el-button link type="primary" @click="handleViewDetail(recoveredBatch)">查看原批次</el-button>
+          </el-alert>
+          <el-alert v-if="drafts.deploy.submitError || pendingSubmission || submissionStorageError" class="draft-alert"
+            :title="submissionStorageError || drafts.deploy.submitError || '有一份提交结果待确认。查询原提交只读已有记录，不会重新创建或执行。'" type="warning" :closable="false" show-icon>
+            <el-button v-if="pendingSubmission" link type="primary" :disabled="drafts.deploy.submitting" @click="handleDeploy(true)">查询原提交</el-button>
+            <el-button v-if="pendingSubmission && submissionRejected" link type="warning" :disabled="drafts.deploy.submitting" @click="startNewSubmission">核对后另建提交</el-button>
             <el-button link type="primary" @click="showBatchList">查看配置批次</el-button>
           </el-alert>
           <el-form-item label="任务名称">
@@ -54,7 +61,7 @@
             <el-input ref="configEditor" v-model="deployForm.config_content" type="textarea" :rows="10" placeholder="输入VRP配置命令..." />
           </el-form-item>
           <el-form-item class="deploy-actions">
-            <el-button type="primary" @click="handleDeploy" :loading="drafts.deploy.submitting">提交待确认</el-button>
+            <el-button type="primary" @click="handleDeploy(false)" :loading="drafts.deploy.submitting" :disabled="!!submissionStorageError">{{ pendingSubmission ? '重试原提交' : '提交待确认' }}</el-button>
             <el-button @click="handleValidate" :loading="validating">校验配置</el-button>
             <el-dropdown trigger="click" @command="(cmd: string) => cmd === 'generate' ? handleAiGenerate() : handleAiReview()">
               <el-button :loading="aiGenerateLoading || aiReviewLoading">AI 辅助</el-button>
@@ -313,10 +320,11 @@ import { confirmWithRisk } from '../../utils/deployConfirmation'
 import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { getDevices, type DeviceRecord } from '../../api/device'
 import { generateAndValidate, reviewConfig } from '../../api/ai'
-import { cancelDeployTask, confirmDeployTask, createDeployBatch, createTemplate, executeDeployTask, getDeployBatch, getDeployBatches, getDeployTask, getTemplates, renderTemplate, validateConfig, verifyDeployTask, type ConfigTemplateRecord, type DeployBatchRecord } from '../../api/deploy'
+import { cancelDeployTask, confirmDeployTask, createDeployBatch, recoverDeployBatch, createTemplate, executeDeployTask, getDeployBatch, getDeployBatches, getDeployTask, getTemplates, renderTemplate, validateConfig, verifyDeployTask, type ConfigTemplateRecord, type DeployBatchRecord, type DeployBatchPayload } from '../../api/deploy'
+import { archiveBatchSubmission, clearBatchSubmission, prepareBatchSubmission, readBatchSubmission, type BatchSubmission } from '../../utils/batchSubmission'
 import { useLabContextStore } from '../../stores/labContext'
 import { useAiCopilotStore } from '../../stores/aiCopilot'
-import { accountStorageKey } from '../../stores/browserSession'
+import { accountStorageKey, browserSessionRevision } from '../../stores/browserSession'
 import {
   clearSavedDeployDraft, currentDraftOwner, deployDraftMatches, emptyDeployDraft,
   readSavedDeployDraft, saveDeployDraft, useWorkbenchDraftsStore,
@@ -358,6 +366,13 @@ const aiIntent = computed({
 })
 const hasDraft = computed(() => Boolean(deployForm.value.name.trim() || deployForm.value.device_ids.length || deployForm.value.config_content.trim() || aiIntent.value.trim()))
 const draftOwner = currentDraftOwner()
+const pendingSubmission = ref<BatchSubmission | null>(null)
+const recoveredBatch = ref<DeployBatchRecord | null>(null)
+const submissionStorageError = ref('')
+const submissionRejected = ref(false)
+try { pendingSubmission.value = readBatchSubmission(draftOwner) }
+catch (error) { submissionStorageError.value = error instanceof Error ? error.message : '提交恢复记录暂不可用，请核对配置批次。' }
+let submittedDraft: { key: string; form: string; intent: string } | null = null
 const savedDraft = ref(readSavedDeployDraft(draftOwner))
 const draftSaved = computed(() => deployDraftMatches(drafts.deploy, savedDraft.value))
 
@@ -453,41 +468,89 @@ function viewDraftVersions() {
 }
 
 // Record the submitted snapshot. Edits made while waiting belong to the next draft.
-const handleDeploy = async () => {
+async function startNewSubmission() {
+  const receipt = pendingSubmission.value
+  const revision = browserSessionRevision()
+  if (!receipt || !draftOwner || drafts.deploy.submitting || !submissionRejected.value) return
+  try {
+    await ElMessageBox.confirm('原提交可能已创建批次。请先在配置批次核对，取消不再需要的任务。另建不会替换或取消原批次，并会使用新编号。是否保留原编号后准备另建？', '确认新的提交意图', {
+      type: 'warning', confirmButtonText: '已核对，准备另建', cancelButtonText: '继续查询原提交',
+    })
+    if (revision !== browserSessionRevision() || currentDraftOwner() !== draftOwner || pendingSubmission.value?.key !== receipt.key || drafts.deploy.submitting) return
+    archiveBatchSubmission(draftOwner, receipt.key)
+    pendingSubmission.value = null
+    submissionRejected.value = false
+    submittedDraft = null
+    drafts.deploy.submitError = '原编号已保留于此标签页的历史记录。当前草稿尚未提交，点击提交待确认将创建新批次。'
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') notifyRequestError(error, '原编号仍保留，未准备另建提交')
+  }
+}
+
+const handleDeploy = async (readOnly = false) => {
   const draft = drafts.deploy
-  if (draft.submitting) return
-  if (!deployForm.value.device_ids.length) {
-    ElMessage.warning('请选择目标设备')
-    return
-  }
-  if (!deployForm.value.config_content.trim()) {
-    ElMessage.warning('请输入配置内容')
-    return
-  }
-  const submitted = JSON.stringify(draft.form)
-  const intent = draft.intent
+  if (draft.submitting || submissionStorageError.value) return
+  if (!draftOwner || currentDraftOwner() !== draftOwner) return
+  const sessionRevision = browserSessionRevision()
   const submissionPath = route.fullPath
   draft.submitting = true
   draft.submitError = ''
+  submissionRejected.value = false
+  recoveredBatch.value = null
   const linkedPatrol = patrolSession.value
-  let batch
+  let batch: DeployBatchRecord | undefined
+  let receipt = pendingSubmission.value
+  const sameOwner = () => currentDraftOwner() === draftOwner && browserSessionRevision() === sessionRevision
   try {
-    batch = await createDeployBatch({
-      name: draft.form.name.trim() || `配置任务 ${new Date().toLocaleString()}`,
-      source: 'manual', engine: draft.form.engine,
-      patrol_session_id: linkedPatrol,
-      items: draft.form.device_ids.map(device_id => ({ device_id, config_content: draft.form.config_content })),
-    }, true)
+    if (receipt) {
+      try { batch = await recoverDeployBatch(receipt.key) }
+      catch (error) {
+        if ((error as { response?: { status?: number } }).response?.status !== 404 || readOnly) throw error
+        // A missing row may be an uncommitted concurrent request. Only the SAME
+        // key + frozen input may be retried; the server serializes both callers.
+      }
+    } else if (readOnly) return
+    if (!batch) {
+      if (!receipt?.payload && (!draft.form.device_ids.length || !draft.form.config_content.trim())) {
+        draft.submitError = receipt ? '未找到已完成记录。请恢复原草稿再重试同一提交，或稍后继续查询。' : '请选择目标设备并输入配置内容。'
+        return
+      }
+      const generatedName = receipt?.generatedName || `配置任务 ${new Date().toLocaleString()}`
+      const payload: DeployBatchPayload = receipt?.payload || {
+        name: draft.form.name.trim() || generatedName,
+        source: 'manual', engine: draft.form.engine, patrol_session_id: linkedPatrol,
+        items: draft.form.device_ids.map(device_id => ({ device_id, config_content: draft.form.config_content })),
+      }
+      const snapshot = { form: JSON.stringify(draft.form), intent: draft.intent }
+      const hadFrozenPayload = Boolean(receipt?.payload)
+      receipt = await prepareBatchSubmission(draftOwner, payload, receipt, sessionStorage, draft.form.name.trim() ? undefined : generatedName)
+      if (!sameOwner()) return
+      pendingSubmission.value = receipt
+      if (!hadFrozenPayload) submittedDraft = { key: receipt.key, ...snapshot }
+      batch = await createDeployBatch({ ...receipt.payload!, idempotency_key: receipt.key }, true)
+    }
+    if (!sameOwner() || !receipt) return
+    clearBatchSubmission(draftOwner, receipt.key)
+    pendingSubmission.value = null
   } catch (error) {
-    draft.submitError = `草稿已保留。${requestErrorMessage(error, '提交结果暂未确认。')} 重试前可到「配置批次」确认是否已有这条记录。`
+    if (!sameOwner()) return
+    submissionRejected.value = [403, 409].includes((error as { response?: { status?: number } }).response?.status || 0)
+    if ((error as { response?: { status?: number } }).response?.status === 422 && receipt) {
+      // Validation rejection is an explicitly rolled-back transaction, unlike a timeout.
+      try { clearBatchSubmission(draftOwner, receipt.key); pendingSubmission.value = null } catch { /* retain receipt */ }
+    }
+    draft.submitError = `草稿已保留。${requestErrorMessage(error, '提交结果暂未确认。')} ${pendingSubmission.value ? '请查询原提交；重试沿用原编号与原内容，不会提交当前编辑。' : ''}`
     return
   } finally {
     draft.submitting = false
   }
-  if (drafts.deploy !== draft) return
-  const unchanged = submitted === JSON.stringify(draft.form) && intent === draft.intent
-  if (deployDraftMatches({ form: JSON.parse(submitted), intent }, readSavedDeployDraft(draftOwner))) forgetLocalDraft()
-  ElMessage.success(unchanged ? '变更已提交，等待人工确认' : '上一份配置已提交。本次编辑仍在草稿中。')
+  if (!batch || !sameOwner() || drafts.deploy !== draft) return
+  recoveredBatch.value = batch
+  const snapshot = submittedDraft?.key === receipt?.key ? submittedDraft : null
+  const unchanged = snapshot?.form === JSON.stringify(draft.form) && snapshot.intent === draft.intent
+  if (snapshot && deployDraftMatches({ form: JSON.parse(snapshot.form), intent: snapshot.intent }, readSavedDeployDraft(draftOwner))) forgetLocalDraft()
+  submittedDraft = null
+  ElMessage.success(unchanged ? '变更已提交，等待人工确认' : `已找到原配置批次 #${batch.id}。当前草稿保留；再次提交将创建新批次。`)
   if (!unchanged) return
   drafts.deploy = emptyDeployDraft()
   aiGenerateResult.value = null

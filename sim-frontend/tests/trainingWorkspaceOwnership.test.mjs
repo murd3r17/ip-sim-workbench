@@ -10,7 +10,7 @@ const code=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES20
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}}
 function harness(){
   const reads=[],saves=[],confirmations=[]
-  const refs=Object.fromEntries(['currentSession','workspaceNotes','workspaceSteps','workspaceRevision','workspaceReadOnly','workspaceSaving','workspaceSavedAt','workspaceConflict','workspaceLoading','workspaceError','workspaceSavedContent'].map(k=>[k,{value:null}]))
+  const refs=Object.fromEntries(['currentSession','workspaceNotes','workspaceSteps','workspaceReferences','workspaceRevision','workspaceReadOnly','workspaceSaving','workspaceSavedAt','workspaceConflict','workspaceLoading','workspaceError','workspaceSavedContent'].map(k=>[k,{value:null}]))
   Object.assign(refs.currentSession,{value:{id:1,status:'in_progress'}})
   refs.workspaceNotes.value='A';refs.workspaceSteps.value=[{id:1,status:'todo'}];refs.workspaceRevision.value=3
   const drafts={training:{}}
@@ -56,7 +56,7 @@ test('returning to a session preserves edits and keeps the old revision if the s
   h.drafts.training[1] = { revision: 3, notes: 'unsaved', steps: [{ id: 1, status: 'done' }] }
   const opening = h.loadWorkspace(1)
   h.reads[0].resolve({ revision: 4, notes: 'server', steps: [{ id: 1, status: 'todo' }], read_only: false })
-  await opening
+  assert.equal(await opening, true)
   assert.equal(h.workspaceNotes.value, 'unsaved')
   assert.equal(h.workspaceRevision.value, 3)
   assert.equal(h.workspaceSteps.value[0].status, 'done')

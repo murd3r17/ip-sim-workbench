@@ -19,6 +19,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 _ADDITIVE_TABLES_BY_REVISION = {
     "0014_terminal_grants": {"terminal_grant"},
     "0015_browser_sessions": {"browser_session", "login_attempt_window"},
+    "0016_deploy_batch_submission": {"deploy_batch_submission"},
 }
 _PROMPT_REPORT_REVISION = "0013_training_report_prompt"
 _SUPPORTED_UPGRADE_SOURCES = {

@@ -78,9 +78,21 @@ _ORIGINAL_QUOTE = re.compile(r'原书原句|(?:复制|可选|选中).{0,12}(?:�
 _BOOK_VIEW = re.compile(r'原书|原页|原图|原版\s*PDF|老师.{0,8}(?:那|这|一).{0,5}(?:页|图)|查看同版正文|阅读同版正文', re.I)
 _BOOK_RESULT = re.compile(r'命中|检索结果|查询结果|筛选|资料目录|原来.{0,6}列表')
 _BOOK_RETURN = re.compile(r'退回|返回|回到|回去|读完|看完|关(?:闭|掉)|保留|不(?:丢|重来|清空|用重新)|避免重')
-_CHAT_REFERENCE = re.compile(r'引用|出处|来源')
-_CHAT_SOURCE = re.compile(r'回复|回答|对话|助手|(?:上一轮|刚才).{0,10}引用')
-_CHAT_REF_STATUS = re.compile(r'还(?:在|能|保留|有效)|仍(?:能|可)|失效|撤权|(?:能否|是否).{0,12}(?:留|读|看|打开|版)|是哪一?版|看哪一?版')
+# A request to cite the new answer is distinct from reopening a saved citation.
+_CHAT_CITATION = re.compile(
+    r'(?:(?:原|这条|那条|上一(?:轮|条|次)?|上次|前一(?:轮|条|次)?|刚才|历史(?:的)?)\s*'
+    r'(?:(?:的|那(?:一)?条)?\s*(?:回复|回答|答复|对话|答案)\s*(?:里|中|内)?(?:的)?\s*)?'
+    r'|(?:助手|对话)(?:(?:里|中|内)?的)?\s*)'
+    r'(?:引用|出处|来源)(?=\s*[\[［【]|[\s，、。；：？!?]|$|还|仍|已|失效|撤权|能否|可以|能不能|是否|打开|是|看|怎|哪)'
+    r'|引用\s*(?:[\[［【][0-9]+[\]］】]|卡(?:片)?|面板|抽屉|详情|编号|按钮)'
+)
+_CHAT_REF_STATUS = re.compile(
+    r'(?:[\s，、：:,]|[\[［【][0-9]+[\]］】])*'
+    r'(?:还在|(?:还|仍)(?:然|旧)?(?:保留|有效|(?:能|可)(?:以)?\s*(?:查[看阅询]|阅读|看|读|打开))'
+    r'|(?:已(?:经)?)?失效|(?:已(?:经)?)?(?:被)?撤权|(?:能否|能不能|可以|是否).{0,8}(?:保留|有效|阅读|读取|查看|打开)'
+    r'|是(?:哪一?|哪个)版|看(?:哪一?|哪个)版)'
+)
+_CHAT_RETURN = re.compile(r'返回对话|(?:退回|返回|回到|回去).{0,14}(?:对话|回复|回答|答复|问答)')
 _MONITOR_SAVED = re.compile(r'已保存|已有|已存|现有|历史|只看|只想看|不.{0,5}(?:新建|重新|再).{0,5}采|重新(?:加载|显示)|刷新|切换|所选|计数|暂无')
 _MONITOR_VIEW = re.compile(r'图表|曲线|大盘|面板|趋势|采样|样本|采集时间|时间戳|刷新已保存记录|保存的监控记录|拓扑图')
 _MONITOR_SCOPE = re.compile(r'图表.{0,4}巡检范围|(?:下拉|切到|切成|切回|换到|换成|选成|选了|所选|这个|另一|另一个).{0,9}(?:拓扑|范围)|'
@@ -316,7 +328,7 @@ def monitor_empty_chart_question(text: str) -> bool:
 
 
 def previous_citation_status_question(text: str) -> bool:
-    return bool(_CHAT_SOURCE.search(text) and _CHAT_REFERENCE.search(text) and _CHAT_REF_STATUS.search(text))
+    return any(_CHAT_REF_STATUS.match(text, source.end()) for source in _CHAT_CITATION.finditer(text))
 
 
 def runtime_mode_question(text: str, route: str | None) -> bool:
@@ -366,8 +378,7 @@ def workflow_question(text: str, route: str | None) -> str | None:
         if (scoped or saved_view or no_chart) and not (_PORT_VIEW.search(text) or _MONITOR_NEW_ACTION.search(text)):
             return 'monitor_saved_samples'
     if not studying:
-        if (_CHAT_SOURCE.search(text) and _CHAT_REFERENCE.search(text)
-                and (_BOOK_RETURN.search(text) or previous_citation_status_question(text))):
+        if previous_citation_status_question(text) or (_CHAT_CITATION.search(text) and _CHAT_RETURN.search(text)):
             return 'copilot_citation_return'
         if ((route == '/knowledge' or re.search(r'知识库|检索资料', text)) and _BOOK_RETURN.search(text)
                 and _BOOK_RESULT.search(text) and _BOOK_VIEW.search(text)):

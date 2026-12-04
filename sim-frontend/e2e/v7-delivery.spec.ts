@@ -238,6 +238,51 @@ test('浏览器凭据随服务器会话退出，刷新可以重新核对登录',
   await expect(reopened.locator('#main-content')).toBeHidden()
 })
 
+test('配置批次已创建但回包中断，刷新后只查询原提交且不重复创建', async ({ page }) => {
+  await login(page)
+  const headers = await sessionHeaders(page)
+  const devices = await (await page.request.get('/api/v1/devices', { headers })).json()
+  const device = devices.find((item: { status: string }) => item.status === 'online')
+  expect(device).toBeTruthy()
+  const name = 'e2e-lost-batch-' + randomBytes(5).toString('hex')
+  let created: { id: number; items: { id: number }[] } | undefined
+  let submissions = 0
+  await page.route('**/api/v1/deploy/batches', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    submissions++
+    const body = route.request().postDataJSON()
+    expect(body.idempotency_key).toMatch(/^[a-zA-Z0-9_-]{8,64}$/)
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    created = await response.json()
+    await route.abort('connectionfailed')
+  })
+  try {
+    await page.goto(`/deploy?device_id=${device.id}`)
+    await ensureCopilotClosed(page)
+    await expect(page.locator('.deploy-form .el-select')).toContainText(device.hostname)
+    await page.getByPlaceholder('输入本次配置任务名称').fill(name)
+    await page.getByPlaceholder('输入VRP配置命令...').fill('sysname LostResponseProbe')
+    await page.getByRole('button', { name: '提交待确认', exact: true }).click()
+    await expect(page.getByRole('button', { name: '重试原提交', exact: true })).toBeEnabled()
+    await expect(page.getByText(/草稿已保留/)).toBeVisible()
+    expect(created?.id).toBeGreaterThan(0)
+    await page.reload()
+    await expect(page.getByRole('button', { name: '查询原提交', exact: true })).toBeEnabled()
+    await page.getByRole('button', { name: '查询原提交', exact: true }).click()
+    await expect(page.getByText(`原提交已确认：配置批次 #${created!.id}。当前草稿仍保留，再次提交会创建新批次。`)).toBeVisible()
+    expect(submissions).toBe(1)
+    const batches = await (await page.request.get('/api/v1/deploy/batches', { headers })).json()
+    expect(batches.filter((item: { name: string }) => item.name === name)).toHaveLength(1)
+  } finally {
+    await page.unroute('**/api/v1/deploy/batches')
+    for (const task of created?.items || []) {
+      const cancelled = await page.request.post(`/api/v1/deploy/tasks/${task.id}/cancel`, { headers })
+      expect(cancelled.ok()).toBeTruthy()
+    }
+  }
+})
+
 test('模拟配置任务确认后才能执行，报告说明为何没有设备回读', async ({ page }) => {
   await login(page)
   const headers = await sessionHeaders(page)
