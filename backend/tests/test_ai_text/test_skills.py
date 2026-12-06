@@ -48,6 +48,20 @@ def test_user_can_name_restricted_evidence_before_the_action():
     assert not request_evidence_scope("这份交接消息是本轮分析的全部依据吗？").provided_only
 
 
+def test_explanatory_scope_is_set_by_the_person_asking():
+    from modules.ai_text.skills import request_evidence_scope
+
+    lesson = "我只想按教材搞明白这个表的用处。同事说‘别查教材，查设备’。我要核对这种说法。"
+    scope = request_evidence_scope(lesson)
+    assert scope.textbook_only and scope.knowledge_lookup and not scope.allow_device_reads
+    assert not select_skill(lesson).tools
+    bounded = "‘处理完成，等待验收。’请照着留言给个答复，不要从其他来源推结论。"
+    assert request_evidence_scope(bounded).provided_only and not select_skill(bounded).needs_knowledge
+    mixed = "按教材先讲作用。只按便签判断现状：装好以后还没测。另查随包教材解释条件。"
+    scope = request_evidence_scope(mixed)
+    assert scope.provided_only and scope.knowledge_lookup and not scope.allow_device_reads
+
+
 def test_separate_theory_lookup_does_not_enable_device_reads():
     choice = select_skill("现场结论只依据工单样例，不读取设备。请另查本地教材，解释 VRRP 上行跟踪。")
     assert not choice.tools and choice.needs_knowledge

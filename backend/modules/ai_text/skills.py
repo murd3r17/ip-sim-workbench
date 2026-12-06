@@ -93,7 +93,7 @@ WORKBENCH_CONTROLS = {
 _SUPPLIED_SOURCE = (
     r"(?:(?:以下|下面|下列|以上|上述|前述|所给|给定|我(?:刚才|刚|所)?(?:给(?:出)?|提供|写|贴(?:出)?|发(?:来|出)?|提交)|"
     r"我这条|本(?:条|份|张|段)|(?:这|那)(?:条|份|张|段)|这些|该|粘贴|贴出)的?\s*)*"
-    r"(?:(?:交接|交班|值班|巡检|演练|现场)的?)?(?:工单|回显|(?:实验)?(?:样例|样本)|材料|拓扑文字|文字拓扑|文字|文本|附件|台账|摘录|观察记录|工作记录|记录|消息|描述|话)"
+    r"(?:(?:交接|交班|值班|巡检|演练|现场)的?)?(?:工单|回显|(?:实验)?(?:样例|样本)|材料|拓扑文字|文字拓扑|文字|文本|附件|台账|摘录|观察记录|工作记录|记录|消息|便笺|便签|纸条|留言|描述|话)"
 )
 _NON_RESTRICTION = r"(?:并不是|并非|不是|不要|不用|不必|无需|不需要|没必要|不要求|别)\s*(?:说|要求|指)?\s*$"
 _ONLY_PROVIDED = re.compile(
@@ -158,6 +158,11 @@ _NO_OTHER_MATERIAL = re.compile(
     r"|(?:其[他它]|额外|别的)(?:资料|数据|材料|来源)(?:都|先|也)*"
     r"(?:别|不要|不用|不必|无需)(?:再|去)?(?:查|找|搜|参考|使用)"
 )
+_NO_OUTSIDE_INFERENCE = re.compile(
+    r"(?:别|不要|不必|不用|无需)(?:再)?(?:从|拿|用|根据|依据)"
+    r"(?:别处|其他地方|别的来源|外部资料|其他来源|别的材料|其他资料)"
+    r"(?:来|去|再)?(?:补|推|猜|下结论|判断)"
+)
 # “教材和设备都不要查” places the objects before their shared verb. Only
 # apply a denial to the objects explicitly named in this coordination.
 _OBJECT_FIRST_DENIAL = re.compile(
@@ -180,7 +185,7 @@ _REQUEST_KNOWLEDGE = re.compile(
 _BOOK_QUESTION = re.compile(
     r"(?:教材|知识库|参考资料)(?:中|上|里).{0,52}(?:什么|怎样|为何|为什么|如何|怎么|哪一|哪些|出处|页码)"
 )
-_TEXTBOOK_ONLY = re.compile(r"(?<!不要)(?<!不用)(?<!不必)(?<!无需)(?<!不是)(?<!并非)(?<!不)(?<!别)(?:只|仅)(?:能|允许|限于)?\s*"
+_TEXTBOOK_ONLY = re.compile(r"(?<!不要)(?<!不用)(?<!不必)(?<!无需)(?<!不是)(?<!并非)(?<!不)(?<!别)(?:只|仅)(?:想|打算|希望|能|允许|限于)?\s*"
     r"(?:根据|依据|参考|使用|基于|查(?:阅|询|找|看)?|检索|接受|按|看|用|凭|以|从)\s*"
     r"(?:(?:本地|随包|内置|所附|指定的|这本|这份|官方|现有的|的)\s*)*"
     r"(?:教材|课本|知识库(?:原文|中的资料)?)")
@@ -286,7 +291,8 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
     from .question_intent import explicit_device_read, explicit_study, page_operation, saved_record_only, study_followup
     scope_parts = _SOURCE_SCOPE_RESET.split(_scope_instruction_text(message or ""))
     text = scope_parts[-1]
-    provided = _limits_provided_material(text) or attachment_only(text)
+    closed_record = bool(_scope_match(_NO_OUTSIDE_INFERENCE, text) and ('「」' in text or _FRESH_MATERIAL.search(text)))
+    provided = _limits_provided_material(text) or attachment_only(text) or closed_record
     knowledge = None
     citation_denied = False
     for clause in re.split(r"[。；;！!？?，,\n]", text):
@@ -294,6 +300,7 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
             citation_denied = citation_denied or not _RECORD_CITATION_PREFIX.search(clause[:denial.start()])
             knowledge = False
         elif (_scope_match(_NO_KNOWLEDGE_LOOKUP, clause) or _scope_match(_NO_OTHER_MATERIAL, clause)
+              or _scope_match(_NO_OUTSIDE_INFERENCE, clause)
               or _object_denied(clause, r"教材|课本|知识库|参考资料|文档")):
             knowledge = False
         elif _REQUEST_KNOWLEDGE.search(clause) or _BOOK_QUESTION.search(clause) or _PARALLEL_SOURCE_REQUEST.search(clause):
@@ -340,6 +347,8 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
                          and not mixed)
     if textbook_requested and knowledge is None:
         knowledge = True
+    if textbook_only and not explicit_device_read(text):
+        return EvidenceScope(False, False, True, textbook_only=True)
     if not provided and not explicit_device_read(text) and not page_operation(text, None):
         inherited = study_followup(text, history) if len(scope_parts) == 1 and not _SET_RECORD_ASIDE.search(text) else None
         if inherited or explicit_study(text):
