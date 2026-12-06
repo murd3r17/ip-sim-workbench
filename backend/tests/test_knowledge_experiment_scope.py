@@ -10,7 +10,7 @@ from modules.knowledge.local_provider import LocalKnowledgeProvider
 from modules.knowledge.service import KnowledgeService, UploadPolicy
 
 
-def make_service(tmp_path, monkeypatch, subject, other_subject):
+def make_service(tmp_path, monkeypatch, subject, other_subject, *, nested=False):
     corpus = tmp_path / "corpus"
     corpus.mkdir()
     entries = [
@@ -21,6 +21,8 @@ def make_service(tmp_path, monkeypatch, subject, other_subject):
         ("book2", 2, "探针观察方法", "探针 K 的初始与重新关联标记、计数用于记录实验结果。",
          "各个实验的探针标记、计数不应混淆，需要分别核对初始和重新关联。"),
     ]
+    if nested:
+        entries.append(("guide", 1, "光学练习目录", "串联与并联的观察记录分开阅读。", "目录自身不提供实验观察。"))
     documents = []
 
     def write_json(path, value):
@@ -37,8 +39,9 @@ def make_service(tmp_path, monkeypatch, subject, other_subject):
             "pages": [{"physical": n, "role": "instruction", "preview": False} for n in (3, 4)]})
         documents.append({"id": ident, "doc_id": ident, "path": f"{ident}.md", "book": book,
             "title": title, "sha256": version, "page_map": pages, "page_map_sha256": page_hash,
-            "edition": "V1", "ingest": True, "anchor": 1, "page_start": 3, "page_end": 4,
-            "subsections": [], "reading_kind": "body"})
+            "edition": "V1", "ingest": ident != "guide", "anchor": 1, "page_start": 3, "page_end": 4,
+            "subsections": ["target", "other"] if ident == "guide" else [],
+            "reading_kind": "guide" if ident == "guide" else "body"})
     legacy = write_json(tmp_path / "legacy-identity.json", [])
     manifest = write_json(tmp_path / "manifest.json", {"version": "synthetic", "documents": documents,
         "legacy_sha256": legacy, "books": [{"book": 1, "title": "光学实验手册"}, {"book": 2, "title": "材料实验手册"}]})
@@ -111,3 +114,35 @@ def test_comparison_with_unequal_title_lengths_is_ambiguous(tmp_path, monkeypatc
 def test_different_identifier_does_not_match_shared_chinese_title(tmp_path, monkeypatch):
     _, edition = make_service(tmp_path, monkeypatch, "QSTAR多级折射", "材料透光率")
     assert edition.named_experiment_scope("那个JSTAR多级折射练习，初始与重新关联的计数是什么？") is None
+
+
+@pytest.mark.asyncio
+async def test_http_search_honors_named_experiment_and_existing_chapter_hierarchy(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from core.dependencies import get_current_user
+    from modules.ai_text import router
+
+    service, _ = make_service(tmp_path, monkeypatch, "串联光谱探针", "并联光谱探针", nested=True)
+    monkeypatch.setattr(router, "_get_knowledge_service", lambda: service)
+    app = FastAPI()
+    app.include_router(router.router)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": 1, "role": "user"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://local-test") as client:
+        selected = await client.post("/ai/knowledge/search", json={
+            "question": "那个串联光谱探针练习，初始与重新关联后标记和计数各是什么？", "top_k": 6})
+        assert selected.status_code == 200
+        assert {hit["document_id"] for hit in selected.json()} == {"target"}
+        assert {hit["page"] for hit in selected.json()} == {3, 4}
+        assert any("计数为 0" in hit["content"] for hit in selected.json())
+        assert any("计数为 5" in hit["content"] for hit in selected.json())
+
+        opened = await client.post("/ai/knowledge/search", json={
+            "question": "只讲原理，不套某个实验，探针的标记和计数怎么理解？", "top_k": 6})
+        assert opened.status_code == 200
+        assert {"target", "other", "book2"} <= {hit["document_id"] for hit in opened.json()}
+
+        chapter = await client.post("/ai/knowledge/search", json={
+            "question": "《光学练习目录》探针的初始与重新关联计数", "top_k": 6})
+        assert chapter.status_code == 200
+        assert {hit["document_id"] for hit in chapter.json()} == {"target", "other"}
