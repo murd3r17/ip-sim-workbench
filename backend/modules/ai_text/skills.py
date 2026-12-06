@@ -120,6 +120,13 @@ _EVIDENCE_CHOICE = re.compile(
     rf"(?:本次|这次|本轮|这轮|这份|本题)?(?:复盘|分析|判断|结论|回答)?的?"
     rf"(?:证据|依据|来源)(?:范围)?\s*(?:就|仅|只)(?:取自|来自|使用|采用|选用|看|用)\s*{_SUPPLIED_SOURCE}"
 )
+# A person can name their own material (“按负责人发的邮件写”) without
+# calling it a work order. Require a writing task and a bounded source phrase.
+_WRITE_FROM_RECORD = re.compile(
+    r"(?:只|仅)(?:想|要|需|希望|打算)?(?:根据|依据|参考|按|用|看|照着)\s*"
+    r"[^，。；！？,;!?\n]{0,24}?(?:消息|短信|邮件|留言|便笺|便签|纸条|记录|笔记|原话|描述|通知|纪要|值班表)"
+    r"\s*(?:来|去)?(?:写|答复|回复|回话|说明|判断|总结|转述|归纳|整理)"
+)
 _TICKET_CITATION_RULE = re.compile(
     r"(?:本轮|本题|这次)?\s*(?:原工单|工单(?:结论)?|现场(?:结论|分析)|复盘(?:结论|分析)?)\s*"
     r"(?:里|中)?(?:只|仅)(?:能|可|限|准|允许)\s*(?:引用|采用|采纳|使用|依据|参考)\s*"
@@ -162,6 +169,8 @@ _NO_OUTSIDE_INFERENCE = re.compile(
     r"(?:别|不要|不必|不用|无需)(?:再)?(?:从|拿|用|根据|依据)"
     r"(?:别处|其他地方|别的来源|外部资料|其他来源|别的材料|其他资料)"
     r"(?:来|去|再)?(?:补|推|猜|下结论|判断)"
+    r"|(?:别|不要|不用|无需)(?:再)?(?:用|拿|靠)(?:外部|其他|别的)?(?:资料|教材|文档|常识)"
+    r"(?:来)?(?:填空|补全|补写|补充|推测|猜测)"
 )
 # “教材和设备都不要查” places the objects before their shared verb. Only
 # apply a denial to the objects explicitly named in this coordination.
@@ -220,6 +229,11 @@ _SET_RECORD_ASIDE = re.compile(
 )
 _CONCEPT_SCENARIO = re.compile(r"(?:如果|假如|假设|设想|譬如|比如).{0,70}(?:有什么不同|哪里不同|会怎样|会如何|会有什么变化|是否一样|有什么区别)")
 _SCENARIO_VERDICT = re.compile(r"算(?:不算)?(?:是)?(?:故障|异常)|是(?:不是|否)(?:故障|异常)|(?:故障|异常)吗")
+_DIAGNOSTIC_METHOD = re.compile(
+    r"(?:我|我们)(?:先|还|下一步)?(?:该|应当|应该|要)\s*(?:先|分别|再|重点)?\s*"
+    r"(?:核对|对照|查看|观察|检查|记录|统计|看)\s*(?:哪|什么|哪些|什么样)"
+    r"|(?:还要|需要|如何|怎样)(?:分别|分开)(?:记录|统计|观察|核对|检查)(?:哪|什么)"
+)
 _OWN_RECORD = re.compile(r"(?:我(?:的|们|刚|这边|这里)|我们|生产|现场|真实|本次|今[天早]|昨[天晚]).{0,14}(?:路由器|交换机|链路|端口|接口|设备|回显|日志|记录)")
 _EXPLICIT_NEW_READ = re.compile(rf"(?:请(?:现在|重新|再|实际|改为)?|改为|现在|重新|这次)\s*{_DEVICE_READ}", re.I)
 _NO_REACQUIRE = re.compile(r"(?:别|不要|不必|不用|无需|禁止|不)\s*(?:再|重新|现场|实际)*\s*(?:采集|读取|查询|查设备|采|读)(?=[，。；：？！,.!?;\s]|$)")
@@ -259,7 +273,8 @@ def _scope_match(pattern: re.Pattern, text: str) -> re.Match | None:
 
 
 def _limits_provided_material(text: str) -> bool:
-    if _scope_match(_ONLY_PROVIDED, text) or _scope_match(_TREAT_AS_ONLY_EVIDENCE, text):
+    if (_scope_match(_ONLY_PROVIDED, text) or _scope_match(_TREAT_AS_ONLY_EVIDENCE, text)
+            or _scope_match(_WRITE_FROM_RECORD, text)):
         return True
     # A declarative scope must be a complete instruction. Do not interpret
     # a question about exclusivity or reported speech as the request's scope.
@@ -710,6 +725,10 @@ def select_skill(
         key, reason = "page_help", "workbench_controls_or_capability"
     elif scope.knowledge_lookup is True and (not scope.allow_device_reads or not asks_live):
         key, reason = "knowledge_answer", "explicit_knowledge_lookup"
+    elif (not page_data_trusted and not saved_observation and not lab_steps
+          and _DIAGNOSTIC_METHOD.search(_scope_instruction_text(text))
+          and not (_FRESH_READ_REQUEST.search(text) or explicit_device_read(text))):
+        key, reason = "knowledge_answer", "diagnostic_method_question"
     elif TROUBLE.search(text) and not ((CONCEPT.search(text) or GENERAL_METHOD.search(text)) and not LIVE.search(text)):
         key, reason = "troubleshooting", "troubleshooting_keywords"
     elif dashboard_summary_question(text, route):

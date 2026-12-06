@@ -62,6 +62,26 @@ def test_explanatory_scope_is_set_by_the_person_asking():
     assert scope.provided_only and scope.knowledge_lookup and not scope.allow_device_reads
 
 
+def test_writing_from_a_persons_own_message_restricts_sources():
+    from modules.ai_text.skills import request_evidence_scope
+
+    own = "我只想按施工方发的邮件来回复，别用别的资料补写。邮件说已经交付，暂未验收。"
+    assert request_evidence_scope(own).provided_only and not select_skill(own).needs_knowledge
+    assert not select_skill(own).tools
+    independent = "同事要求‘只用经理的纪要来回复’，但我想查教材解释选举。"
+    assert not request_evidence_scope(independent).provided_only
+    assert select_skill(independent).needs_knowledge
+
+
+def test_a_diagnostic_method_question_uses_lessons_without_collecting_device_data():
+    for question in ("探测一会儿很慢一会儿正常，我应该核对哪些计数？",
+                     "实验中报文断断续续，还要分别统计什么才能定位原因？"):
+        choice = select_skill(question, route="/dashboard")
+        assert choice.needs_knowledge and not choice.tools
+    live = select_skill("我应该核对哪些字段？请读取 R2 的接口状态。", route="/dashboard")
+    assert "run_display_command" in live.tools
+
+
 def test_separate_theory_lookup_does_not_enable_device_reads():
     choice = select_skill("现场结论只依据工单样例，不读取设备。请另查本地教材，解释 VRRP 上行跟踪。")
     assert not choice.tools and choice.needs_knowledge

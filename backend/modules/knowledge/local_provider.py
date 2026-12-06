@@ -666,6 +666,49 @@ class LocalKnowledgeProvider(KnowledgeProvider):
                 pairs.add(tuple(sorted((left, right))))
         return next(iter(pairs)) if len(pairs) == 1 else ()
 
+    def _heading_passage_rank(self, ranked, query, lexical_weights):
+        """Keep one literal leaf-subject explanation beside broad context hits.
+
+        Only a short source heading whose leading subject occurs in the query
+        qualifies. Chapter names and long scenario headings are too broad.
+        A prose/table block must also support question words beyond that subject.
+        """
+        if not ranked or not _ordinary_edition_question(query) or any(lookup_parts(query)[:3]):
+            return ranked
+        question = compact_text(query)
+        qualified = []
+        subjects = set()
+        for rank, (_, chunk, _) in enumerate(ranked):
+            parts = [(kind, chunk["text"][a:b]) for kind, a, b in blocks(chunk["text"])]
+            headings = [value for kind, value in parts if kind == "heading"]
+            heading = headings[-1] if headings else ""
+            if re.search(r"配置|实验|目录|学习目标|思考题|复习题|缩略语", heading):
+                continue
+            title = re.sub(r"^\s*#+\s*(?:\d+(?:\.\d+)*[.、：:]?\s*)?", "", heading)
+            compact = compact_text(title)
+            anchors = {compact[:size] for size in range(4, min(len(compact), 10) + 1)
+                       if _CJK_RE.fullmatch(compact[:size]) and compact[:size] in question}
+            mixed = re.match(r"([\u4e00-\u9fff]{1,6})\s*([a-zA-Z][a-zA-Z0-9_-]{1,20})", title)
+            if mixed and (subject := compact_text(mixed[0])) in question:
+                anchors.add(subject)
+            anchors = {value for value in anchors if len(compact) - len(value) <= 6}
+            if not anchors:
+                continue
+            subject = max(anchors, key=len)
+            subjects.add(subject)
+            detail = set(lexical_weights) - set(_query_tokens(subject))
+            if not any(kind not in {"heading", "fence"} and len(body) > 40
+                       and not _OUTLINE.search(body[:120])
+                       and detail.intersection(_query_tokens(body))
+                       and re.search(r"[:：]|用于|通过|是指|是一种|将|把|会", body)
+                       for kind, body in parts):
+                continue
+            qualified.append((len(subject), self._score(lexical_weights, chunk), -rank, rank))
+        if len(subjects) != 1 or not qualified or (selected := max(qualified)[-1]) == 0:
+            return ranked
+        _, chunk, passage = ranked[selected]
+        return [(ranked[0][0] * 1.01, chunk, passage), *ranked[:selected], *ranked[selected + 1:]]
+
     def _comparison_passage_rank(self, ranked, query, lexical_weights):
         """Keep one joint explanatory passage, not two merely matching names.
 
@@ -1060,6 +1103,7 @@ class LocalKnowledgeProvider(KnowledgeProvider):
         if ordinary_explanation:
             ranked = _ordinary_passage_rank(ranked, query_text if natural_question else query, weights, edition=natural_question)
             if self.frozen_documents is None:
+                ranked = self._heading_passage_rank(ranked, query, lexical_weights)
                 ranked = self._comparison_passage_rank(ranked, query, lexical_weights)
         if ready and len(weights) > 4 and not (literals or peer_lookup or prefer_explanation):
             ranked = _priority_rank(ranked, query_text if natural_question else query, weights, self._page_terms)
