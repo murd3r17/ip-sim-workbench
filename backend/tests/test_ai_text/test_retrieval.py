@@ -38,6 +38,22 @@ def test_separate_technical_question_keeps_its_own_terms():
     assert not secondary_local_query(question, question)
     assert not secondary_local_query("XLink 和 YPath。怎么查《ZSync 实验手册》？", "其他")
 
+
+def test_followup_condition_requires_a_complete_source_sentence():
+    from modules.ai_text.retrieval import merge_local_passages
+
+    def hit(text, score):
+        return {"document_id": text[:3], "text": text, "score": score}
+
+    primary = hit("YPath 标志说明来源。", 1)
+    loose = hit("YPath 还有其他模式。不同接口缺省隔离。", .75)
+    absent = hit("其他默认接口与 YPath 边界有关。", .5)
+    condition = hit("不同接口缺省不共享 YPath 标志。", .12)
+    question = "YPath 标志有什么作用？在不同接口上默认共享 YPath 吗？"
+    sources = merge_local_passages([primary, loose, absent, condition], [loose, absent], question, 2)
+    assert sources == [primary, condition]
+    assert merge_local_passages([primary, loose, absent], [loose], question, 2) == [primary, loose]
+
 def test_rerank_prefers_lexical_overlap():
     hits = [
         {"filename": "a", "score": 0.9, "content": "无关的云安全内容"},

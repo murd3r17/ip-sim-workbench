@@ -1033,6 +1033,12 @@ WebSSH终端（做命令类实验的主战场）：
         ui = ui_context or {}
         textbook_only = ui.get('server_textbook_only') is True
         provided_only = ui.get('provided_material_only') is True
+        standalone_knowledge = (
+            ui.get('skill_id') == 'knowledge_answer'
+            and not (history or text_attachments or tool_results or provided_only or textbook_only
+                     or ui.get('server_source_scope_notice') or ui.get('server_source_continuity')
+                     or ui.get('server_history') or ui.get('server_previous_material') or ui.get('server_read_scope_note'))
+        )
         trimmed = clip_documents(context_docs)
         docs_block = f"\n\n本次可引用教材来源：{len(trimmed)}。\n"
         if trimmed:
@@ -1132,7 +1138,17 @@ WebSSH终端（做命令类实验的主战场）：
         # Its old mandatory parameter/default/source-label instructions conflicted
         # with the selected skill and caused long, unsolicited troubleshooting.
         explanatory = ui.get("skill_id") in {"knowledge_answer", "page_help"}
-        if explanatory:
+        if standalone_knowledge:
+            # The first pass and any existing editorial finalization share
+            # this question-first contract, without unrelated workbench UI.
+            ui_block = (
+                "\n\n【作答范围】题设明确给出的事实和观察按原样使用。"
+                "只有缺失条件会改变结论时才简洁分情况，不把常见配置或教材例子套成题设。"
+                "核对首句、分点及示例是否都保留同一对象、方向与条件。"
+                "两个说法若互相矛盾，删除不成立的说法或补上区别条件；不要另起复盘或操作清单。"
+                "只引用直接支持该论断的片段；必要通用知识另行标明。"
+            )
+        elif explanatory:
             ui_block = (
                 f"\n\n当前任务：{ui.get('skill')}\n"
                 f"任务要求：{ui.get('skill_prompt')}\n"

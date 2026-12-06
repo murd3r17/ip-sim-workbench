@@ -31,6 +31,20 @@ def test_programmatic_gate_recognizes_request_to_paste_into_the_current_device()
     assert not requests_site_configuration("不要给能直接粘贴到当前设备的配置，只解释 OSPF 原理。")
 
 
+def test_user_can_name_restricted_evidence_before_the_action():
+    from modules.ai_text.skills import request_evidence_scope
+
+    text = "分析的依据就用这份值班记录，外部文档和交换机都不用查。记录：只收到了一次通知。"
+    scope = request_evidence_scope(text)
+    assert scope.provided_only and not scope.allow_device_reads and scope.knowledge_lookup is False
+    assert not select_skill(text).needs_knowledge
+    mixed = request_evidence_scope("复盘的依据就用这段交接文字。另外查找本地教材解释原理。")
+    assert mixed.provided_only and mixed.knowledge_lookup is True and not mixed.allow_device_reads
+    assert not request_evidence_scope("复盘的依据就用这段交接文字？请分析还有哪些选择。").provided_only
+    assert request_evidence_scope("他说“教材和设备都不要查”。请查教材。").knowledge_lookup is True
+    assert request_evidence_scope("交换机不用查，教材请查。").knowledge_lookup is not False
+
+
 def test_separate_theory_lookup_does_not_enable_device_reads():
     choice = select_skill("现场结论只依据工单样例，不读取设备。请另查本地教材，解释 VRRP 上行跟踪。")
     assert not choice.tools and choice.needs_knowledge

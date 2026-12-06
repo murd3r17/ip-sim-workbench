@@ -93,7 +93,7 @@ WORKBENCH_CONTROLS = {
 _SUPPLIED_SOURCE = (
     r"(?:(?:以下|下面|下列|以上|上述|前述|所给|给定|我(?:刚才|刚|所)?(?:给(?:出)?|提供|写|贴(?:出)?|发(?:来|出)?|提交)|"
     r"我这条|本(?:条|份|张|段)|(?:这|那)(?:条|份|张|段)|这些|该|粘贴|贴出)的?\s*)*"
-    r"(?:工单|回显|(?:实验)?(?:样例|样本)|材料|拓扑文字|文字拓扑|文字|文本|附件|台账|摘录|观察记录|工作记录|记录|描述|话)"
+    r"(?:(?:交接|值班|巡检|现场)的?)?(?:工单|回显|(?:实验)?(?:样例|样本)|材料|拓扑文字|文字拓扑|文字|文本|附件|台账|摘录|观察记录|工作记录|记录|描述|话)"
 )
 _NON_RESTRICTION = r"(?:并不是|并非|不是|不要|不用|不必|无需|不需要|没必要|不要求|别)\s*(?:说|要求|指)?\s*$"
 _ONLY_PROVIDED = re.compile(
@@ -115,6 +115,10 @@ _DECLARED_PROVIDED = re.compile(
     rf"(?:(?:证据范围|来源范围|来源限定)\s*[：:]\s*)?"
     rf"(?:{_HISTORICAL_SOURCE}\s*(?:就是|是|为|作为)\s*{_SCOPE_ROUND}(?:唯一|仅有)(?:的)?{_SCOPE_EVIDENCE}"
     rf"|{_SCOPE_ROUND}{_SCOPE_EVIDENCE}(?:范围)?\s*(?:仅|只)限(?:于|在)?\s*{_HISTORICAL_SOURCE})"
+)
+_EVIDENCE_CHOICE = re.compile(
+    rf"(?:本次|这次|本轮|这轮|这份|本题)?(?:复盘|分析|判断|结论|回答)?的?"
+    rf"(?:证据|依据|来源)(?:范围)?\s*(?:就|仅|只)(?:取自|来自|使用|采用|选用|看|用)\s*{_SUPPLIED_SOURCE}"
 )
 _TICKET_CITATION_RULE = re.compile(
     r"(?:本轮|本题|这次)?\s*(?:原工单|工单(?:结论)?|现场(?:结论|分析)|复盘(?:结论|分析)?)\s*"
@@ -151,6 +155,15 @@ _NO_KNOWLEDGE_LOOKUP = re.compile(rf"{_SOURCE_DENIAL}(?:{_DEVICE_READ}{_JOINED_R
 _NO_OTHER_MATERIAL = re.compile(
     r"(?:不要|不用|无需|无须|不必|禁止|别|不)\s*(?:再|去|另外|主动)?\s*"
     r"(?:查(?:找|阅|询)?|检索|搜索|读取|参考|使用)\s*(?:任何)?(?:其他|额外|别的)(?:教材|资料|数据|材料|来源)"
+)
+# “教材和设备都不要查” places the objects before their shared verb. Only
+# apply a denial to the objects explicitly named in this coordination.
+_OBJECT_FIRST_DENIAL = re.compile(
+    r"(?P<sources>(?:(?:其[他它]|任何|外部|额外|本地|随包|现场|真实|原始|的)*"
+    r"(?:教材|课本|知识库|参考资料|文档|设备|路由器|交换机|记录|材料)\s*"
+    r"(?:(?:以及|或者|、|和|或|与|及)\s*)?)+)"
+    r"(?:一概|全部|均|也|都)?\s*(?:不要|不用|不必|无需|别)\s*(?:再|另外|去)?"
+    r"(?:查阅|查询|查看|读取|访问|参考|调用|检索|连接|查|读|看)"
 )
 _NO_TEXTBOOK_SUPPLEMENT = re.compile(
     rf"{_SOURCE_DENIAL}(?:补(?:充|用|查)?|引(?:入|用)?)\s*"
@@ -212,7 +225,14 @@ _OPERATIONAL_LOOKUP = re.compile(
 def _device_read_denied(text: str) -> bool:
     text = re.sub(r'(?:不是|并非)(?:说|要求|指)?\s*(?:不要|不用|不必|不再|禁止)', '', text)
     return bool(_NO_DEVICE_READ.search(text) or _DEVICE_READ_DENIAL.search(text)
+                or _object_denied(text, r"设备|路由器|交换机")
                 or _NO_REACQUIRE.search(text) or _SAVED_EVIDENCE_ONLY.search(text))
+
+
+def _object_denied(text: str, object_pattern: str) -> bool:
+    return any(re.search(object_pattern, match['sources'])
+               and not re.search(_NON_RESTRICTION, text[max(0, match.start() - 12):match.start()])
+               for match in _OBJECT_FIRST_DENIAL.finditer(text))
 
 
 def _scope_instruction_text(text: str) -> str:
@@ -238,6 +258,7 @@ def _limits_provided_material(text: str) -> bool:
         if not comma:
             declaration, comma, _ = sentence.partition(',')
         if (stop not in {'？', '?'} and _DECLARED_PROVIDED.fullmatch(sentence)
+                or (comma or stop not in {'？', '?'}) and _EVIDENCE_CHOICE.fullmatch(declaration)
                 or (comma or stop not in {'？', '?'}) and _TICKET_CITATION_RULE.fullmatch(declaration)):
             return True
     return False
@@ -266,7 +287,8 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
         if denial := _scope_match(_NO_TEXTBOOK_SUPPLEMENT, clause):
             citation_denied = citation_denied or not _RECORD_CITATION_PREFIX.search(clause[:denial.start()])
             knowledge = False
-        elif _scope_match(_NO_KNOWLEDGE_LOOKUP, clause) or _scope_match(_NO_OTHER_MATERIAL, clause):
+        elif (_scope_match(_NO_KNOWLEDGE_LOOKUP, clause) or _scope_match(_NO_OTHER_MATERIAL, clause)
+              or _object_denied(clause, r"教材|课本|知识库|参考资料|文档")):
             knowledge = False
         elif _REQUEST_KNOWLEDGE.search(clause) or _BOOK_QUESTION.search(clause) or _PARALLEL_SOURCE_REQUEST.search(clause):
             knowledge = True

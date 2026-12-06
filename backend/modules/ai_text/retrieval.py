@@ -354,6 +354,37 @@ def secondary_local_query(question: str, expanded: str) -> str:
     return expanded if expanded != question else ""
 
 
+def _keep_qualifying_clause(selected, candidates, question):
+    """Preserve a qualified follow-up when its condition is absent from the six.
+
+    A paragraph about a named field alone cannot witness its default or its
+    behaviour across different groups. Require those qualifiers and every
+    named field from the follow-up together in the same original sentence.
+    """
+    clauses = [part.strip() for part in re.split(r'[。？！?!；;\n]', question) if part.strip()]
+    if len(clauses) < 2 or len(selected) < 2:
+        return selected
+    for clause in clauses[1:]:
+        names = _named_details(clause)
+        qualifiers = [word for word in ('默认', '不同', '相同') if word in clause.replace('缺省', '默认')]
+        if not names or not qualifiers:
+            continue
+
+        def supports(hit):
+            body = retrieval_body(str(hit.get('content') or hit.get('text') or ''))
+            for sentence in re.split(r'[。；;？！!?\n]', body):
+                if names <= _named_details(sentence) and all(word in sentence.replace('缺省', '默认') for word in qualifiers):
+                    return True
+            return False
+
+        if any(supports(hit) for hit in selected):
+            continue
+        for hit in candidates:
+            if supports(hit):
+                return [*selected[:-1], hit]
+    return selected
+
+
 def merge_local_passages(original, expanded, question, limit):
     """Keep top original and expanded matches, scoring both against the user's words."""
     seen = set()
@@ -375,7 +406,8 @@ def merge_local_passages(original, expanded, question, limit):
                 break
         pending = active
     result = _configuration_coverage(result, question, limit)
-    return _comparison_coverage(result, question, limit)
+    selected = _comparison_coverage(result, question, limit)
+    return _keep_qualifying_clause(selected, protocol_context(original, question), question)
 
 
 YAML_RE = __import__("re").compile(r"\A---\s*\n.*?\n---\s*\n", __import__("re").S)
