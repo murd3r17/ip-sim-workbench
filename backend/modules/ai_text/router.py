@@ -571,6 +571,11 @@ async def _saved_evidence_guidance(db, data, actor, page, scope, attachments) ->
         return ''
     context = data.context
     route = context.route if context else None
+    # An explicit request to explain a lesson alongside pasted evidence still
+    # needs generation. The supplied-material route has no device tools and
+    # cannot certify a lab; the generic sign-off message would hide the lesson.
+    if scope.provided_only and scope.knowledge_lookup is True:
+        return ''
     if guidance := practice_outcome_guidance(page, data.message, route):
         return guidance
     if scope.provided_only or attachments:

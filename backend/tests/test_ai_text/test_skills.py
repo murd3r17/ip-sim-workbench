@@ -43,6 +43,9 @@ def test_user_can_name_restricted_evidence_before_the_action():
     assert not request_evidence_scope("复盘的依据就用这段交接文字？请分析还有哪些选择。").provided_only
     assert request_evidence_scope("他说“教材和设备都不要查”。请查教材。").knowledge_lookup is True
     assert request_evidence_scope("交换机不用查，教材请查。").knowledge_lookup is not False
+    scope = request_evidence_scope("这份交接消息是本轮分析的全部依据。其他材料暂时不用，请判断是否有回执。")
+    assert scope.provided_only and not select_skill("这份交接消息是本轮分析的全部依据。").needs_knowledge
+    assert not request_evidence_scope("这份交接消息是本轮分析的全部依据吗？").provided_only
 
 
 def test_separate_theory_lookup_does_not_enable_device_reads():

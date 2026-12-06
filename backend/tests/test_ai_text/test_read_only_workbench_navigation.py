@@ -125,7 +125,7 @@ async def test_source_limited_reports_and_technical_questions_reach_the_expected
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('path', ['/chat','/chat/stream'])
-@pytest.mark.parametrize('scope', ['mixed', 'textbook', 'textbook_empty', 'ticket'])
+@pytest.mark.parametrize('scope', ['mixed', 'mixed_exercise', 'textbook', 'textbook_empty', 'ticket'])
 async def test_source_specific_generation_limits_match_saved_answer(api_case, monkeypatch, path, scope):
     client, headers, provider, retrieval = api_case
     retrieval.return_value = ([] if scope == 'textbook_empty' else
@@ -145,6 +145,9 @@ async def test_source_specific_generation_limits_match_saved_answer(api_case, mo
         '工单只写：管理口显示 Up，访问没有测。请把工单和教材各用一点。教材里生成树如何计算路径？'
         '按工单，能否确认用户转发？'
         if scope == 'mixed' else
+        '请把教材原理和本次巡检记录分开说明，可以查随包资料。'
+        '这次演练记录只有“端口已开通”。先解释端口状态，再判断能不能证明用户能够访问。'
+        if scope == 'mixed_exercise' else
         '上面的工单先放一边。本轮只查随包教材，说明生成树路径选择条件。'
     )
     request_id = uuid4().hex
@@ -179,7 +182,7 @@ async def test_source_specific_generation_limits_match_saved_answer(api_case, mo
         return
     assert question in prompt and 'SOURCE_ONLY_STP_SUPPORT' in prompt and len(saved['sources']) == 1
     assert 'OLD_REPORT_VALUE' not in prompt and 'OLD_UNVERIFIED_ASSISTANT_VALUE' not in prompt
-    if scope == 'mixed':
+    if scope in {'mixed', 'mixed_exercise'}:
         assert '分开写「所给记录」与「教材机制」' in prompt and 'UNRELATED_SELECTION' not in prompt
     else:
         assert '只接受教材依据' in system and '可以标明通用知识补充' not in prompt
