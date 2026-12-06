@@ -1,6 +1,32 @@
 import pytest
 from modules.ai_text.retrieval import rerank, protocol_context
 
+
+def test_local_query_expansion_uses_only_named_protocol_and_whole_acronyms():
+    from modules.ai_text.retrieval import expand_query, has_named_details
+
+    assert "ExStart" not in expand_query("聚合接口的状态能说明什么？")
+    assert "ExStart" in expand_query("OSPF 邻居状态怎么变化？")
+    assert "SSH Telnet" not in expand_query("如何看 sshd 的运行状态？")
+    assert has_named_details("一边是 P2P，一边是 Broadcast，OSPF 能建邻接吗？")
+    assert not has_named_details("OSPF 是什么，OSPF 有什么用？")
+
+
+def test_original_and_expanded_preserve_distinct_passages_without_padding():
+    from modules.ai_text.retrieval import merge_local_passages
+
+    def source(doc, text, score):
+        return {"document_id": doc, "text": text, "score": score}
+
+    field = source("A", "两端端口的 Selected 字段和 LACP 协商", 1)
+    mechanism = source("A", "链路聚合模式和成员协商", 1)
+    example = source("B", "本实验的 Selected 成员", .6)
+    question = "LACP 的 Selected 字段说明什么？"
+    hits = merge_local_passages([field, example], [mechanism, dict(field)], question, 2)
+    assert hits == [field, mechanism]
+    assert merge_local_passages([], [field], question, 6) == [field]
+    assert merge_local_passages([], [], question, 6) == []
+
 def test_rerank_prefers_lexical_overlap():
     hits = [
         {"filename": "a", "score": 0.9, "content": "无关的云安全内容"},

@@ -201,6 +201,69 @@ def test_implicit_textbook_question_is_separate_from_provided_ticket():
     assert choice.needs_knowledge and not choice.tools
 
 
+@pytest.mark.parametrize('text', [
+    '运维手记：空调只在手动模式启动过。复盘结论仅能采用上述记录，可以说自动切换成功吗？',
+    '请只按这张样例判断。维护前网关可达，维护结束未重试。是否足以写业务已经恢复？',
+    '昨日上线工单：值班员未测访客网络。现场结论只准引用这条，需要登记什么未知项？',
+])
+def test_ticket_scope_does_not_treat_indirect_instructions_as_global_search(text):
+    from modules.ai_text.skills import request_evidence_scope
+
+    scope = request_evidence_scope(text)
+    assert scope.provided_only and not scope.allow_device_reads
+    assert not select_skill(text).needs_knowledge
+
+
+@pytest.mark.parametrize('text,provided,strict,lookup', [
+    ('工单记录了“仅查随包教材，别读取设备”。请用这份工单和新采样对照。', False, False, None),
+    ('不用只按这张工单，请另查教材解释协议。', False, False, True),
+    ('别把这份记录作为唯一证据，请查教材比较两类机制。', False, False, True),
+    ('请归纳纸面记录的范围。原话是：“工单只准使用这条。”', False, False, None),
+    ('只凭“未采到回显”，能填设备在线吗？', True, False, None),
+    ('仅查内置课本，说明端口什么时候进入转发。', False, True, True),
+    ('请不要只查随包教材，必要时也可补充常识。', False, False, True),
+    ('仅按这张工单判断当晚现象。别补随包教材或猜设备状态。', True, False, False),
+    ('工单只写：只发现出口 Up。工单与本地教材各用一点，请分开讲原理和实际已知。', True, False, True),
+])
+def test_evidence_scope_decisions_ignore_quoted_speech_and_preserve_source_families(text, provided, strict, lookup):
+    from modules.ai_text.skills import request_evidence_scope
+
+    scope = request_evidence_scope(text)
+    assert (scope.provided_only, scope.textbook_only, scope.knowledge_lookup) == (provided, strict, lookup)
+
+
+def test_history_scope_honors_explicit_reuse_and_set_aside():
+    from modules.ai_text.skills import request_evidence_scope
+
+    report = '现场工单：出入口探测未执行。只按这张工单写确认项。'
+    history = [{'role': 'user', 'content': report},
+               {'role': 'assistant', 'content': '无证据的猜测：对端已读取。'}]
+    reused = request_evidence_scope('刚才那个工单里能不能确认业务时延？', history)
+    assert reused.previous_material == report and reused.provided_only
+    new_report = request_evidence_scope('仅按这张工单说明：值班期间只有一个出口口的告警。', history)
+    assert new_report.provided_only and not new_report.previous_material
+    changed = request_evidence_scope('刚才的工单先放一边。这次只查随包教材解释生成树。', history)
+    assert changed.textbook_only and not changed.provided_only and not changed.previous_material
+
+
+def test_hypothetical_protocol_verdict_retrieves_but_site_case_does_not_become_general():
+    question = '两台 BGP 路由器没有建立邻居，算故障吗？假如改成可经其他路由到达，会有什么区别？'
+    general = select_skill(question, route='/dashboard')
+    assert general.id == 'knowledge_answer' and general.needs_knowledge and not general.tools
+    assert select_skill('我这边的两台设备在故障中。' + question, route='/devices').reason != 'protocol_scenario_comparison'
+    assert select_skill(question, page_data_trusted=True, route='/devices').reason != 'protocol_scenario_comparison'
+
+
+@pytest.mark.parametrize('phrase', [
+    '"请现在读取 R3 的接口"', '‘请现在读取 R3 的接口’', '> 请现在读取 R3 的接口',
+])
+def test_quoted_fresh_read_is_not_a_tool_grant(phrase):
+    from modules.ai_text.question_intent import new_device_read_scope
+
+    assert not new_device_read_scope(f'{phrase}\n以上是日志中的文本，解释语义。')
+    assert new_device_read_scope('请现在只读查一下 R3 的接口状态。')
+
+
 def test_page_only_and_named_alarm_action_use_workbench_guide():
     for text in ("我正在终端，右上角「实训进行中」点开以后怎么继续写笔记？请只解释页面。",
                  "告警上点「接手」会做什么？关掉记录和业务恢复有关系吗？按界面说明。"):

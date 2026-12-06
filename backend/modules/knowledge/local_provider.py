@@ -318,6 +318,66 @@ def _choose_explanation(chunk: dict, subject: str, query: str) -> tuple[int, str
     return best
 
 
+def _explanation_query(query: str) -> bool:
+    text = re.sub(r"(?:不需要|无需|不用|不要)(?:给出|提供|写|附带|展示|包含|生成)?(?:配置|CLI|操作)?命令", "", query, flags=re.I)
+    # A numerical calculation needs the actual fields and units. A generic
+    # conceptual paragraph cannot replace a less prose-like worked example.
+    if re.search(r"\d", text) and re.search(r"计算|估算|怎么算|算出|多长时间|多少毫秒", text):
+        return False
+    return not re.search(
+        r"配置步骤|配置示例|配置命令|完整配置|怎么配|如何配置|回显中|输出中|哪条命令|查看命令|"
+        r"实验任务|实验介绍|学习目标|目录|复习题|课后练习|思考题|"
+        r"\b(?:display|show)\s+|(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])", text, re.I,
+    )
+
+
+def _ordinary_passage_rank(ranked, query, weights):
+    """Prefer the requested explanation over incidental words in lab transcripts.
+
+    The heading and prose signals come from each source, not a question/answer
+    lookup. Explicit command/output requests keep the ordinary lexical ranking.
+    Frozen editions retain their separate page-aware and literal-scope ranking.
+    """
+    if not ranked or not weights:
+        return ranked
+    query_compact = compact_text(query)
+    important = {term: value for term, value in weights.items() if len(term) > 1 and not term.isdecimal()}
+    total = sum(important.values()) or 1
+    identifiers = {term: value for term, value in important.items() if re.fullmatch(r'[a-z][a-z0-9_-]{2,}', term)}
+    identifier_weight = sum(identifiers.values()) or 1
+    ceiling = ranked[0][0]
+    result = []
+    for score, chunk, passage in ranked:
+        headings, prose, code_size = [], [], 0
+        for kind, start, end in blocks(chunk["text"]):
+            value = chunk["text"][start:end]
+            if kind == "heading":
+                headings.append(value)
+            elif kind == "fence":
+                code_size += end - start
+            else:
+                prose.append(value)
+        heading = " ".join(headings)
+        content = "\n".join(prose)
+        heading_tokens = set(_query_tokens(heading))
+        coverage = sum(value for term, value in important.items() if term in heading_tokens) / total
+        identifier_coverage = sum(value for term, value in identifiers.items() if term in chunk['counts']) / identifier_weight
+        phrases = {run[i:i + 4] for run in _CJK_RE.findall(heading) for i in range(len(run) - 3)}
+        phrase_match = min(1.0, sum(phrase in query_compact for phrase in phrases) / 3)
+        score += ceiling * (.65 * coverage + .25 * phrase_match + .8 * identifier_coverage)
+        if re.search(r"实验任务|实验介绍|实验背景|学习目标|组网介绍|课后练习|复习题|思考题", heading):
+            score *= .55
+        elif _OUTLINE.search(content[:120]):
+            score *= .7
+        if code_size > len(content):
+            score *= .65
+        if not content.strip():
+            score *= .5
+        result.append((score, chunk, passage))
+    result.sort(key=lambda item: item[0], reverse=True)
+    return result
+
+
 class LocalKnowledgeProvider(KnowledgeProvider):
     """基于本地 Markdown 语料的关键词检索 provider。"""
 
@@ -351,6 +411,7 @@ class LocalKnowledgeProvider(KnowledgeProvider):
         self._generation: str = ""
         self._chunks: list[dict[str, Any]] = []
         self._df: Counter = Counter()
+        self._heading_terms: set[str] = set()
         self._page_terms: dict[tuple[int, int], set[str]] = {}
         self._ranked_count = 0
         self._avgdl: float = 0.0
@@ -417,6 +478,7 @@ class LocalKnowledgeProvider(KnowledgeProvider):
                 return
             chunks: list[dict[str, Any]] = []
             df: Counter = Counter()
+            heading_terms: set[str] = set()
             page_terms: dict[tuple[int, int], set[str]] = {}
             ranked_count = ranked_length = 0
             ordinary_count_compatible = True
@@ -493,11 +555,16 @@ class LocalKnowledgeProvider(KnowledgeProvider):
                         if evidence_page:
                             page_terms.setdefault(page_key, set()).update(counts)
                     if evidence_page:
+                        if not frozen:
+                            for kind, start, end in blocks(chunk):
+                                if kind == 'heading':
+                                    heading_terms.update(_query_tokens(chunk[start:end]))
                         df.update(counts.keys())
                         ranked_count += 1
                         ranked_length += len(tokens)
             self._chunks = chunks
             self._df = df
+            self._heading_terms = heading_terms
             self._page_terms = page_terms
             self._ranked_count = ranked_count
             self._avgdl = ranked_length / ranked_count if ranked_count else 0.0
@@ -794,11 +861,18 @@ class LocalKnowledgeProvider(KnowledgeProvider):
         if not total:
             return []
         weights = self._weights(query_tokens, total)
-        total_weight = sum(weights.values())
         intent = passage_intent(query) if ready else None
         protocols = protocol_names(query)
         short_subject = next(iter(protocols)) if not alias and len(protocols) == 1 and len(set(query_tokens)) <= 6 and len(query) <= 22 else None
         prefer_explanation = short_subject is not None and introductory_query(query)
+        ordinary_explanation = self.frozen_documents is None and not (peer_lookup or prefer_explanation) and _explanation_query(query)
+        if ordinary_explanation:
+            # Source headings identify recurring subject vocabulary without a
+            # fixed topic list. Narrative wording and incidental example numbers
+            # should not outrank the requested explanation.
+            weights = {term: value * (.15 if term.isdecimal() else 1 if term in self._heading_terms else .35)
+                       for term, value in weights.items()}
+        total_weight = sum(weights.values())
         scored = []
         literals = tuple(compact_text(phrase) for phrase in phrases)
         vlan_ids = vlan_mapping_query(query) if ready and not literals else frozenset()
@@ -847,6 +921,8 @@ class LocalKnowledgeProvider(KnowledgeProvider):
                 passage = mapping
             ranked.append((score, chunk, passage))
         ranked.sort(key=lambda item: item[0], reverse=True)
+        if ordinary_explanation:
+            ranked = _ordinary_passage_rank(ranked, query, weights)
         if ready and len(weights) > 4 and not (literals or peer_lookup or prefer_explanation):
             ranked = _priority_rank(ranked, query, weights, self._page_terms)
         best = ranked[0][0]

@@ -1029,6 +1029,9 @@ WebSSH终端（做命令类实验的主战场）：
         from modules.ai_text.context_limits import bounded_text, attachment_block
         from modules.ai_text.evidence_context import OwnedSessionEvidence, stored_observation_summary
         from modules.ai_text.skills import concept_only_question
+        ui = ui_context or {}
+        textbook_only = ui.get('server_textbook_only') is True
+        provided_only = ui.get('provided_material_only') is True
         trimmed = clip_documents(context_docs)
         docs_block = f"\n\n本次可引用教材来源：{len(trimmed)}。\n"
         if trimmed:
@@ -1049,14 +1052,19 @@ WebSSH终端（做命令类实验的主战场）：
         else:
             docs_block += ("本次未提供可引用教材，不得生成任何教材引用编号，也不能说已查看或检索了全文。"
                            "需要教材依据时说明本次未检索到支持材料；这不代表知识库全文中不存在。"
-                           "用户只要求依据所给材料时，只列材料能确认的事实、缺口和所问的补证。其他问题可标明通用知识补充；无法确认的陌生术语不要凭拼写猜测其含义。")
+                           "用户只要求依据所给材料时，只列材料能确认的事实、缺口和所问的补证。")
+            if not textbook_only and not provided_only:
+                docs_block += "其他问题可标明通用知识补充；无法确认的陌生术语不要凭拼写猜测其含义。"
             docs_block += ("未能确认的名称应说“我无法确认其含义”；不能仅凭本次零来源就断言它不存在、"
                            "不是公认/标准协议，或通常属于虚构、占位符、拼写错误。")
-        if (ui_context or {}).get('server_knowledge_status') == 'degraded':
+        if ui.get('server_knowledge_status') == 'degraded':
             docs_block += ('\n服务端检索结果：本次知识服务调用失败，不是未命中，也不证明库为空或永久不可用。'
-                           '先明确说明本次检索失败及不能提供教材引用；能可靠解释的部分可标为一般知识，缺少概念名称时再请用户给出名称。')
+                           '先明确说明本次检索失败及不能提供教材引用。')
+            if not textbook_only and not provided_only:
+                docs_block += '能可靠解释的部分可标为一般知识，缺少概念名称时再请用户给出名称。'
+        elif trimmed and (textbook_only or ui.get('server_source_scope_notice')):
+            docs_block += '\n逐项把直接支持的答复和未找到出处的子问分开写；某一问有依据不能抵消另一问的证据缺口。'
 
-        ui = ui_context or {}
         if scope_notice := ui.get('server_source_scope_notice'):
             docs_block += ('\n服务端已核对本轮教材范围。' + scope_notice
                            + '只回答所列片段能直接支持的部分。缺失页不写入出处，不从其他页或一般知识补证。')
@@ -1073,13 +1081,19 @@ WebSSH终端（做命令类实验的主战场）：
         lab_content = dict(ui.get('server_lab_content') or {})
         owned_session = lab_content.pop('owned_session_evidence', None)
         session_summary = owned_session.as_prompt() if isinstance(owned_session, OwnedSessionEvidence) else ''
-        if ui.get("provided_material_only"):
+        if provided_only:
             docs_block += (
                 "\n现场分析仅使用用户明确指定的工单样例、文本或附件。写明样例记录了什么，哪些仅是推断，哪些证据缺失。"
                 "样例里有人填写命令或标记「成功」，只有记录本身可确认，不能据此声称真有回显、已经执行或设备状态已改变。"
                 "用户只问现有材料能证明什么时，直接给结论和缺失证据。用户另问如何验证或整改时，再给相应操作建议。"
                 "如用户要求另查教材，把机制说明放在独立段落。用 [1] 这种纯数字方括号逐项引用，不把教材当作工单证据。"
             )
+            if ui.get('server_knowledge_status') != 'not_requested':
+                docs_block += (
+                    "\n分开写「所给记录」与「教材机制」。记录段只写用户提供的事实和待补证据，不附教材编号。"
+                    "机制段只引用直接支持每个原理的教材片段。若未找到支持该原理的片段，说明教材缺证，"
+                    "不从工单、相似协议或其他实验推补。"
+                )
         elif ui.get("route") == "/webssh" or lab_steps:
             from engines.device_adapter import SIM_READ_COMMANDS, get_device_mode
             if get_device_mode() == "sim":
@@ -1203,7 +1217,7 @@ WebSSH终端（做命令类实验的主战场）：
 
         # T07：长历史先结构化压缩（保留目标/对象/更正/未知/证据），最近 6 轮原文保留。
         compares_sessions = re.search(r'(?:比较|比对|对照|分别).{0,14}(?:前一|上一|旧|两份|两次|两个).{0,8}会话', message)
-        use_history = not concepts_only and (not session_summary or compares_sessions)
+        use_history = not (concepts_only or textbook_only or provided_only) and (not session_summary or compares_sessions)
         hist_text, _hist_meta = compress_history(history if use_history else [])
         from .owned_history import history_context
         owned_history_block = history_context(ui.get('server_history')) if use_history else ''
@@ -1435,7 +1449,10 @@ WebSSH终端（做命令类实验的主战场）：
         textbook_only = (ui_context or {}).get('server_textbook_only') is True
         if textbook_only:
             from .skills import TEXTBOOK_ONLY_INSTRUCTION
-            system_prompt += '\n\n' + TEXTBOOK_ONLY_INSTRUCTION
+            system_prompt = (system_prompt
+                             .replace('片段未支持的必要通用知识须明确标为补充；', '')
+                             .replace('片段未支持的环节标为通用补充。', '片段未支持的环节说明缺少教材依据。')
+                             + '\n\n' + TEXTBOOK_ONLY_INSTRUCTION)
         if (ui_context or {}).get('provided_material_only') and not want_draft:
             system_prompt = self.PROVIDED_MATERIAL_SYSTEM_PROMPT
         images = self._normalize_images(attachments)

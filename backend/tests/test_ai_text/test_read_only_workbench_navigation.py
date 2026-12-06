@@ -125,6 +125,58 @@ async def test_source_limited_reports_and_technical_questions_reach_the_expected
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('path', ['/chat','/chat/stream'])
+@pytest.mark.parametrize('scope', ['mixed', 'textbook', 'textbook_empty'])
+async def test_source_specific_generation_limits_match_saved_answer(api_case, monkeypatch, path, scope):
+    client, headers, provider, retrieval = api_case
+    retrieval.return_value = ([] if scope == 'textbook_empty' else
+                              [{'filename': 'SyntheticLesson.md', 'text': 'SOURCE_ONLY_STP_SUPPORT'}])
+    captured = []
+
+    async def generate(prompt, system=None):
+        provider.calls += 1
+        captured.append((prompt, system))
+        yield {'kind': 'content', 'text': '本机替身答复[1]。'}
+
+    monkeypatch.setattr(provider, 'stream_parts', generate)
+    question = (
+        '工单只写：管理口显示 Up，访问没有测。请把工单和教材各用一点。教材里生成树如何计算路径？'
+        '按工单，能否确认用户转发？'
+        if scope == 'mixed' else
+        '上面的工单先放一边。本轮只查随包教材，说明生成树路径选择条件。'
+    )
+    request_id = uuid4().hex
+    response = await client.post('/api/v1/ai/copilot' + path, headers=headers, json={
+        'request_id': request_id, 'context': {'route': '/dashboard', 'selection': 'UNRELATED_SELECTION'},
+        'message': question,
+        'history': [
+            {'role': 'user', 'content': '旧工单：OLD_REPORT_VALUE。只按这条工单说明。'},
+            {'role': 'assistant', 'content': 'OLD_UNVERIFIED_ASSISTANT_VALUE'},
+        ],
+    })
+    assert response.status_code == 200, response.text
+    saved = (await client.get(f'/api/v1/ai/copilot/requests/{request_id}', headers=headers)).json()['response']
+    retrieval.assert_awaited_once()
+    assert saved['trace']['tool_dispatch_attempts'] == 0
+    visible = (response.json()['answer'] if path == '/chat' else
+               ''.join(frame['text'] for frame in events(response) if frame['type'] == 'token'))
+    assert visible == saved['answer']
+    if scope == 'textbook_empty':
+        assert not captured and not saved['sources'] and saved['knowledge_status'] == 'empty'
+        assert '暂无法按教材给出解释' in visible
+        return
+    (prompt, system), = captured
+    assert question in prompt and 'SOURCE_ONLY_STP_SUPPORT' in prompt and len(saved['sources']) == 1
+    assert 'OLD_REPORT_VALUE' not in prompt and 'OLD_UNVERIFIED_ASSISTANT_VALUE' not in prompt
+    if scope == 'mixed':
+        assert '分开写「所给记录」与「教材机制」' in prompt and 'UNRELATED_SELECTION' not in prompt
+    else:
+        assert '只接受教材依据' in system and '可以标明通用知识补充' not in prompt
+        assert '逐项把直接支持的答复和未找到出处的子问分开写' in prompt
+        assert '须明确标为补充' not in system and '环节标为通用补充' not in system
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', ['/chat','/chat/stream'])
 @pytest.mark.parametrize('route,question,workflow,needed,forbidden', CASES)
 async def test_product_help_delivers_exact_navigation_without_provider(api_case, monkeypatch, path, route, question, workflow, needed, forbidden):
     client, headers, _, retrieval = api_case

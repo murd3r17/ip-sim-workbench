@@ -268,7 +268,7 @@ def explicit_device_read(text: str) -> bool:
 
 def new_device_read_scope(message: str) -> str:
     """Only the action clauses of the current user's request can authorize targets."""
-    text = re.sub(r'[「『“].*?[」』”]|`[^`]*`|[（(][^）)]*[）)]', '', plain_question(message))
+    text = re.sub(r'「」|[（(][^）)]*[）)]', '', skills._scope_instruction_text(message or '')).strip()
     if not text or explicit_study(text) or skills._device_read_denied(text) or _READ_DENIAL.search(text):
         return ''
     if (skills.explicit_status_question(text)

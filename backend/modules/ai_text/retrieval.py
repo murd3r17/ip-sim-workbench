@@ -320,10 +320,37 @@ def expand_query(query: str) -> str:
             and re.search(r'怎么配|如何配|怎样配|配置步骤|配置方法|基本配置|如何设置|怎么设置',query or '')
             and not re.search(r'无需|不(?:需|用|要).*配',query or '')):
         return (query or '') + ' SSH 基本配置 用户 认证 公钥'
-    extra = [v for k, v in SYNONYMS.items() if re.search(k, query or "", re.I)]
+    extra = [value for key, value in SYNONYMS.items()
+             if (key != "状态" or "ospf" in _protocols(query))
+             and re.search(r"(?<![a-z0-9_])" + re.escape(key) + r"(?![a-z0-9_])"
+                           if key.isascii() else re.escape(key), query or "", re.I)]
     if _vrrp_transition_question(query or ''):
         extra.append('优先级 Priority 选举 通告 MASTER_DOWN 定时器 抢占模式')
     return (query or "") + (" " + " ".join(extra) if extra else "")
+
+
+def has_named_details(question: str) -> bool:
+    """An acronym plus a named role, field or state can focus a local lookup."""
+    names = re.findall(r"(?<![a-z0-9_])[a-z][a-z0-9_-]+", question.casefold())
+    return len(set(names)) >= 2
+
+
+def merge_local_passages(original, expanded, question, limit):
+    """Keep top original and expanded matches, scoring both against the user's words."""
+    seen = set()
+    result = []
+    groups = [rerank(hits, question, limit) for hits in (original, expanded)]
+    for index in range(max(map(len, groups))):
+        for group in groups:
+            if index >= len(group):
+                continue
+            hit = group[index]
+            identity = (hit.get("document_id") or hit.get("filename"), hit.get("text") or hit.get("content"))
+            if identity not in seen:
+                seen.add(identity)
+                result.append(hit)
+    result = _configuration_coverage(result, question, limit)
+    return _comparison_coverage(result, question, limit)
 
 
 YAML_RE = __import__("re").compile(r"\A---\s*\n.*?\n---\s*\n", __import__("re").S)

@@ -3,6 +3,7 @@ from typing import Any
 """AI模块路由"""
 import asyncio
 import json
+import os
 from datetime import datetime, timezone
 import re
 import uuid
@@ -31,7 +32,7 @@ from modules.ai_text.draft_environment import resolve_draft_environment, blocked
 from modules.ai_text.skills import knowledge_retrieval_query, request_evidence_scope, select_skill
 from modules.ai_text.question_intent import new_device_read_scope
 from modules.ai_text.kb_cache import cached_search
-from modules.ai_text.retrieval import clean_chunk, expand_query, rerank
+from modules.ai_text.retrieval import clean_chunk, expand_query, has_named_details, merge_local_passages, rerank
 from modules.ai_text.context_bundle import answer_references, prepare_sources, source_documents
 from modules.ai_text import lexical_index
 from modules.ai_text.protect_ports import load_protected_interfaces
@@ -431,17 +432,27 @@ async def _retrieve(message: str, top_k: int, cancel_event=None) -> list[dict]:
             logger.warning('copilot_focused_retrieval_partial', failed=len(errors))
         return hits
     expanded = expand_query(message)
+    candidate_budget = max(top_k * 4, 20)
+    # Preserve explicit roles and fields when broad synonyms describe a
+    # different aspect of the same protocol. Split the existing local budget.
+    if (expanded != message and has_named_details(message) and isinstance(service, KnowledgeService)
+            and service.provider.name == "local" and os.environ.get("AI_DUAL_RETRIEVAL") != "1"):
+        half = candidate_budget // 2
+        original = await cached_search(service, message, half)
+        if original and all(hit.get("retriever") == "reviewed_excerpt" for hit in original):
+            return original[:top_k]
+        related = await cached_search(service, expanded, candidate_budget - half)
+        return merge_local_passages(original, related, message, top_k)
     vector_hits: list[dict] = []
     retrieval_error = None
     try:
         # Candidate expansion occurs once; preserve the previously effective
         # pool size so cache repair does not silently change retrieval quality.
-        vector_hits = await cached_search(service, expanded, max(top_k * 4, 20))
+        vector_hits = await cached_search(service, expanded, candidate_budget)
         vector_hits = [{**h, "content": clean_chunk(str(h.get("content") or ""))} for h in vector_hits]
     except Exception as exc:  # noqa: BLE001
         logger.warning("vector_retrieval_failed", error=type(exc).__name__)
         retrieval_error = exc
-    import os
     if os.environ.get("AI_DUAL_RETRIEVAL") == "1":
         try:
             lexical_hits = lexical_index.search(message, max(top_k * 2, 10))
