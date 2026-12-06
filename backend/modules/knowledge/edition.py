@@ -147,6 +147,62 @@ class KnowledgeEdition:
         _, chapters, document_ids, pages, phrases = self.search_scope(query)
         return bool(chapters or document_ids is not None or pages or phrases)
 
+    def named_experiment_scope(self, query: str) -> set[str] | None:
+        """Resolve a named exercise from the edition's own leaf titles only.
+
+        Device names and shared observation vocabulary cannot identify a lab.
+        Ambiguous titles, comparisons and open conceptual questions keep the
+        cross-document search; no protocol aliases or presumed results apply.
+        """
+        if not re.search(r"实验|练习", query) or re.search(
+            r"(?:只讲|只看|按|记)(?:一下)?原理|(?:不用|不要|不|无需)(?:套|限定|局限|限于)[^，。！？]{0,8}(?:实验|练习)", query
+        ):
+            return None
+        # Only words in the naming clause before "exercise/lab" identify it;
+        # later questions about a phase, a table or a device are not lab names.
+        names = " ".join(re.findall(r"([^，。！？；\n]{1,64})(?:实验|练习)", query))
+        expression = compact_text(names)
+        query_words = set(re.findall(r"[a-z][a-z0-9_-]*", names.casefold()))
+        matches = []
+        generic = {"实验", "练习", "配置", "基础", "基本", "技术", "高级", "网络", "实现"}
+        for doc in self.documents.values():
+            if not doc["ingest"] or self.nav[doc["id"]]:
+                continue
+            if not re.search(r"实验|练习", self.books[doc["book"]]["title"] + doc["title"]):
+                continue
+            title = title_key(doc["title"])
+            words = set(re.findall(r"[a-z][a-z0-9_-]*", doc["title"].casefold()))
+            shared_words = words & query_words
+            if words and not shared_words:
+                continue
+            anchors = set()
+            # A literal distinctive phrase is stronger than common device IDs.
+            for run in re.findall(r"[\u4e00-\u9fff]+", title):
+                for size in range(len(run), 2, -1):
+                    found = {run[i:i + size] for i in range(len(run) - size + 1)
+                             if run[i:i + size] in expression and run[i:i + size] not in generic}
+                    if found:
+                        anchors.update(found)
+                        break
+            # Preserve a source's mixed-script name even when its Chinese
+            # qualifier is short; require the original contiguous name.
+            for phrase in re.findall(r"[\u4e00-\u9fff]{2,}[a-z][a-z0-9_-]*|[a-z][a-z0-9_-]*[\u4e00-\u9fff]{2,}", title):
+                if phrase in expression:
+                    anchors.add(phrase)
+            distinctive = {anchor for anchor in anchors if len(anchor) >= 4 or shared_words}
+            if not distinctive and len(words) >= 2 and words <= query_words:
+                distinctive = {" ".join(sorted(words))}
+            if distinctive:
+                matches.append((max(map(len, distinctive)), distinctive, doc["id"]))
+        if not matches:
+            return None
+        matches.sort(key=lambda match: match[0], reverse=True)
+        best, anchors, identifier = matches[0]
+        if any(score == best or not all(any(anchor in chosen for chosen in anchors) for anchor in other)
+               for score, other, _ in matches[1:]):
+            return None
+        return {identifier}
+
     def navigation_hits(self, records, limit):
         hits = []
         for record in records:

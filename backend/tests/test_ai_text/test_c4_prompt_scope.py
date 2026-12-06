@@ -72,3 +72,14 @@ def test_question_first_compaction_does_not_erase_history_or_ticket_scope():
         {"skill_id": "troubleshooting", "provided_material_only": True, "server_knowledge_status": "not_requested"})
     assert "缺执行记录时只写是否执行未知" in ticket
     assert "【作答范围】" not in ticket
+
+
+def test_diagnostic_measurement_prompt_preserves_compared_objects_and_record_limits():
+    service = LLMService(db=None, user_id=1, provider=object())
+    question = "这两个队列的计数变化分别说明什么？"
+    instruction = service._build_copilot_prompt(question, [], {"skill_id": "knowledge_answer"})
+    assert "逐个沿用提问者要区分的对象" in instruction and "可比较的总量" in instruction
+    ticket = service._build_copilot_prompt(question, [], {"skill_id": "troubleshooting", "provided_material_only": True})
+    assert "可比较的总量" not in ticket
+    ordinary = service._build_copilot_prompt("什么是环回地址？", [], {"skill_id": "knowledge_answer"})
+    assert "可比较的总量" not in ordinary and "逐个沿用提问者要区分的对象" not in ordinary

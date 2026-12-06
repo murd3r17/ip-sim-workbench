@@ -49,7 +49,9 @@ SKILLS: dict[str, dict] = {
 }
 
 TROUBLE = re.compile(r"不通|故障|排障|排查|丢包|链路中断|\bdown\b|\btimeout\b|超时|访问不了|ping\s*不通", re.I)
-PAGE = re.compile(r"这个页面|本页|页.*(做什么|怎么用|能做什么|用途)|(?:哪个|哪一|什么)页面.{0,6}(?:点|看|打开)|按钮|菜单|入口(?!\s*(?:LSR|路由器|标签|节点))", re.I)
+PAGE = re.compile(r"这个页面|本页|页.*(做什么|怎么用|能做什么|用途)|(?:哪个|哪一|什么)页面.{0,6}(?:点|看|打开)|按钮|菜单|"
+                  r"(?:功能|操作|教材|文件|检索|设置|页面|工作台)(?:的)?入口|"
+                  r"(?:点开|打开|点击|寻找|找不到|从哪进).{0,5}入口|(?<!接)入口(?:在哪|怎么进|怎么用|在哪里)", re.I)
 KNOW = re.compile(r"原理|是什么|区别|有哪些|类型|默认|参数|机制|为什么", re.I)
 CONCEPT = re.compile(r"原理|机制|区别|有哪些|是什么|是什么意思|如何工作|职责|分工|分别负责", re.I)
 GENERAL_METHOD = re.compile(r"一般|通常|通用|基本流程|什么顺序|哪些方法", re.I)
@@ -90,18 +92,25 @@ WORKBENCH_CONTROLS = {
     '助手': ('新建', '历史', '来源', '引用', '查询原回答', '专注展开', '收起'),
 }
 
+_LOCAL_RECORD = r"(?:工单|回显|材料|文字|文本|附件|台账|摘录|记录|消息|短信|邮件|反馈|原话|描述|话)"
 _SUPPLIED_SOURCE = (
     r"(?:(?:以下|下面|下列|以上|上述|前述|所给|给定|我(?:刚才|刚|所)?(?:给(?:出)?|提供|写|贴(?:出)?|发(?:来|出)?|提交)|"
-    r"我这条|本(?:条|份|张|段)|(?:这|那)(?:条|份|张|段)|这些|该|粘贴|贴出)的?\s*)*"
-    r"(?:(?:交接|交班|值班|巡检|演练|现场)的?)?(?:工单|回显|(?:实验)?(?:样例|样本)|材料|拓扑文字|文字拓扑|文字|文本|附件|台账|摘录|观察记录|工作记录|记录|消息|便笺|便签|纸条|留言|描述|话)"
+    r"我(?:的|这条|下面|上面|刚才)|本(?:条|份|张|段)|(?:这|那)(?:条|份|张|段)|这些|该|粘贴|贴出)的?\s*)*"
+    r"(?:(?:交接|交班|值班|巡检|演练|现场)的?)?(?:(?:实验)?(?:样例|样本)|拓扑文字|文字拓扑|观察记录|工作记录|便笺|便签|纸条|留言|"
+    + _LOCAL_RECORD + r")"
 )
 _NON_RESTRICTION = r"(?:并不是|并非|不是|不要|不用|不必|无需|不需要|没必要|不要求|别)\s*(?:说|要求|指)?\s*$"
 _ONLY_PROVIDED = re.compile(
     r"(?<!不要)(?<!不用)(?<!不必)(?<!无需)(?<!不是)(?<!并非)(?<!不)(?<!别)(?:只|仅)(?:能|许|准)?\s*"
-    r"(?:(?:依据|根据|基于|使用|参考|分析|按|看|凭|用)\s*(?:" + _SUPPLIED_SOURCE + r"|[「“\"]|[：:])"
+    r"(?:(?:依据|根据|基于|使用|参考|分析|按|照(?:着)?|看|凭|用)\s*(?:" + _SUPPLIED_SOURCE + r"|[「“\"]|[：:])"
     r"|(?:限于|限用|限在)\s*" + _SUPPLIED_SOURCE + r")"
     r"|(?<!不要)(?<!不用)(?<!不必)(?<!无需)(?<!不是)(?<!并非)(?<!不)(?<!别)(?:以|把)\s*"
     + _SUPPLIED_SOURCE + r"[^。；，,\n]{0,12}(?:为|当作|作为)\s*(?:本题|本轮)?唯一(?:的)?(?:依据|来源|证据)"
+)
+_CITE_FROM_RECORD = re.compile(
+    rf"(?:只|仅)(?:能|可|准|许|允许)?\s*(?:引用|转述|复述)\s*"
+    rf"(?:[^，。；：！？,;:!?\n]{{1,16}}?(?:的|发来的|提供的)\s*)?{_SUPPLIED_SOURCE}"
+    rf"(?=\s*(?:来|用于|[，。；：！,;:!?？]|$))"
 )
 _HISTORICAL_SOURCE = r"(?:(?:原(?:始|先|来)?|旧|历史|先前|此前|刚才|上次|上一轮|当时)的?\s*)?" + _SUPPLIED_SOURCE
 _SCOPE_ROUND = r"(?:(?:本轮|本题|本次|这轮|这次|此次)的?\s*)?"
@@ -124,8 +133,8 @@ _EVIDENCE_CHOICE = re.compile(
 # calling it a work order. Require a writing task and a bounded source phrase.
 _WRITE_FROM_RECORD = re.compile(
     r"(?:只|仅)(?:想|要|需|希望|打算)?(?:根据|依据|参考|按|用|看|照着)\s*"
-    r"[^，。；！？,;!?\n]{0,24}?(?:消息|短信|邮件|留言|便笺|便签|纸条|记录|笔记|原话|描述|通知|纪要|值班表)"
-    r"\s*(?:来|去)?(?:写|答复|回复|回话|说明|判断|总结|转述|归纳|整理)"
+    r"[^，。；！？,;!?\n]{0,24}?(?:" + _LOCAL_RECORD + r"|留言|便笺|便签|纸条|笔记|通知|纪要|值班表)"
+    r"\s*(?:来|去)?(?:写|改写|答复|回复|回话|说明|判断|总结|复述|转述|归纳|整理)"
 )
 _TICKET_CITATION_RULE = re.compile(
     r"(?:本轮|本题|这次)?\s*(?:原工单|工单(?:结论)?|现场(?:结论|分析)|复盘(?:结论|分析)?)\s*"
@@ -144,7 +153,23 @@ _REPORTED_INSTRUCTION = re.compile(
     r"(?:(?:写道|写的是|说|要求|注明|记载|提到)(?:[：:]|(?=只|仅|别|不要|不用))|[：:]\s*(?=只|仅|别|不要|不用))"
     r"[^，,。；;！!？?\n]*"
 )
+_RECORD_NARRATION = re.compile(
+    r"^(?:(?:工单|记录|回显|日志|值班员|操作员)(?:里|上|中)?\s*[：:]\s*)*"
+    r"(?:工单|记录|回显|日志|值班员|操作员)(?:里|上|中)?\s*"
+    r"(?:只)?(?:写了|写着|写的是|写道|说|提到|记了|注明|记录了|记载)(?:\s*[：:]\s*)?"
+)
 _SCOPE_SENTENCE = re.compile(r"([^。；;！!？?\n]*)(?:([。；;！!？?\n])|$)")
+_DELIVERY_TASK = re.compile(r"(?:请|帮我|接下来)?\s*(?:复述|转述|改写|概括|归纳|整理|判断|说明|回答|答复|回复|写明)")
+_SOURCE_LIMIT = re.compile(r"(?:只|仅)(?:能|可|需|须|限于)?")
+_DECLARED_CONTENT = re.compile(
+    r"(?:(?:这一问|本问|本题|本轮|这(?:一)?次)(?:的)?)?(?:全部|唯一)(?:的)?"
+    r"(?:材料|依据|来源|证据)|(?:上述|前述|上面|以下)(?:这段|那段|的)?(?:内容|材料|文字)"
+)
+_REFERENCED_RECAP = re.compile(
+    r"(?:只|仅)(?:能|可|需)?(?:按|依照|依据|照着|根据|用)\s*(?:上面|上述|前述|下面)\s*(?:这|那|一)?"
+    r"(?:段|条|份)(?:内容|材料|文字|记录)?\s*(?:复述|转述|概括|归纳|整理|判断)"
+)
+_MATERIAL_LABEL = re.compile(r'^\s*(?:工单|记录|回显|日志|材料|资料|摘录)(?:如下)?\s*[：:]')
 _SOURCE_DENIAL = r"(?:不要|不用|无需|无须|不必|禁止|别|不)\s*(?:主动|再|尝试|去|另外)?\s*"
 _JOINED_REQUEST = r"\s*(?:或|和|与|及|以及|、)\s*"
 _DEVICE_READ = (
@@ -161,9 +186,10 @@ _DEVICE_READ_DENIAL = re.compile(r"(?:设备|路由器|交换机)(?:数据|状�
 _NO_KNOWLEDGE_LOOKUP = re.compile(rf"{_SOURCE_DENIAL}(?:{_DEVICE_READ}{_JOINED_REQUEST})?{_KNOWLEDGE_LOOKUP}", re.I)
 _NO_OTHER_MATERIAL = re.compile(
     r"(?:不要|不用|无需|无须|不必|禁止|别|不)\s*(?:再|去|另外|主动)?\s*"
-    r"(?:查(?:找|阅|询)?|检索|搜索|读取|参考|使用)\s*(?:任何)?(?:其[他它]|额外|别的)(?:教材|资料|数据|材料|来源)"
+    r"(?:(?:查(?:找|阅|询)?|检索|搜索|读取|参考|使用|引用|用)\s*(?:任何)?(?:其[他它]|额外|别的)(?:教材|资料|数据|材料|来源)"
+    r"|(?:查(?:找|阅|询)?|搜索|找)\s*(?:别处|其他地方))"
     r"|(?:其[他它]|额外|别的)(?:资料|数据|材料|来源)(?:都|先|也)*"
-    r"(?:别|不要|不用|不必|无需)(?:再|去)?(?:查|找|搜|参考|使用)"
+    r"(?:别|不要|不用|不必|无需)(?:(?:再|去)?(?:查|找|搜|参考|使用|用)|(?=\s*(?:[，。；！,;!?？]|$)))"
 )
 _NO_OUTSIDE_INFERENCE = re.compile(
     r"(?:别|不要|不必|不用|无需)(?:再)?(?:从|拿|用|根据|依据)"
@@ -192,7 +218,7 @@ _REQUEST_KNOWLEDGE = re.compile(
     r"(?:查(?:找|阅|询|看)?|检索|参考|对照)\s*(?:随包|内置)资料"
 )
 _BOOK_QUESTION = re.compile(
-    r"(?:教材|知识库|参考资料)(?:中|上|里).{0,52}(?:什么|怎样|为何|为什么|如何|怎么|哪一|哪些|出处|页码)"
+    r"(?:教材|知识库|参考资料)(?:中|上|里).{0,52}(?:什么|怎样|为何|何时|为什么|如何|怎么|哪一|哪些|出处|页码)"
 )
 _TEXTBOOK_ONLY = re.compile(r"(?<!不要)(?<!不用)(?<!不必)(?<!无需)(?<!不是)(?<!并非)(?<!不)(?<!别)(?:只|仅)(?:想|打算|希望|能|允许|限于)?\s*"
     r"(?:根据|依据|参考|使用|基于|查(?:阅|询|找|看)?|检索|接受|按|看|用|凭|以|从)\s*"
@@ -274,18 +300,48 @@ def _scope_match(pattern: re.Pattern, text: str) -> re.Match | None:
 
 def _limits_provided_material(text: str) -> bool:
     if (_scope_match(_ONLY_PROVIDED, text) or _scope_match(_TREAT_AS_ONLY_EVIDENCE, text)
-            or _scope_match(_WRITE_FROM_RECORD, text)):
+            or _scope_match(_WRITE_FROM_RECORD, text) or _scope_match(_CITE_FROM_RECORD, text)):
         return True
     # A declarative scope must be a complete instruction. Do not interpret
     # a question about exclusivity or reported speech as the request's scope.
+    material_present = bool(_FRESH_MATERIAL.search(text) or any(
+        _MATERIAL_LABEL.match(sentence) for sentence, _ in _SCOPE_SENTENCE.findall(text)
+    ))
+    if material_present and _scope_match(_REFERENCED_RECAP, text):
+        return True
     for sentence, stop in _SCOPE_SENTENCE.findall(text):
         sentence = sentence.strip()
-        declaration, comma, _ = sentence.partition('，')
-        if not comma:
-            declaration, comma, _ = sentence.partition(',')
-        if (stop not in {'？', '?'} and _DECLARED_PROVIDED.fullmatch(sentence)
-                or (comma or stop not in {'？', '?'}) and _EVIDENCE_CHOICE.fullmatch(declaration)
-                or (comma or stop not in {'？', '?'}) and _TICKET_CITATION_RULE.fullmatch(declaration)):
+        declaration, *delivery = re.split(r'[，,]', sentence, maxsplit=1)
+        authored_declaration = stop not in {'？', '?'} or bool(delivery and _DELIVERY_TASK.match(delivery[0]))
+        points_to_supplied_content = bool(
+            _DECLARED_CONTENT.search(declaration) and (
+                '就' in declaration and '是' in declaration or _SOURCE_LIMIT.search(declaration)
+            )
+        )
+        if (authored_declaration and _DECLARED_PROVIDED.fullmatch(declaration)
+                or (delivery or stop not in {'？', '?'}) and _EVIDENCE_CHOICE.fullmatch(declaration)
+                or (delivery or stop not in {'？', '?'}) and _TICKET_CITATION_RULE.fullmatch(declaration)
+                or authored_declaration and points_to_supplied_content
+                and material_present and _DELIVERY_TASK.search(text)):
+            return True
+    return False
+
+
+def _requests_independent_knowledge(text: str) -> bool:
+    """A book request outside material is distinct from words the record reports."""
+    for sentence, stop in _SCOPE_SENTENCE.findall(text):
+        sentence = sentence.strip()
+        if _RECORD_NARRATION.match(sentence):
+            continue
+        if not _MATERIAL_LABEL.match(sentence) and any(_scope_match(pattern, sentence) for pattern in (
+            _REQUEST_KNOWLEDGE, _PARALLEL_SOURCE_REQUEST, _TEXTBOOK_ONLY
+        )):
+            if not _scope_match(_NO_OTHER_MATERIAL, sentence):
+                return True
+            for clause in re.split(r'[，,]', sentence):
+                if re.match(r"\s*(?:请)?(?:再|另(?:外|行)?|单独)\s*", clause) and _scope_match(_REQUEST_KNOWLEDGE, clause):
+                    return True
+        if (stop in {'？', '?'} and _BOOK_QUESTION.match(sentence)):
             return True
     return False
 
@@ -306,7 +362,11 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
     from .question_intent import explicit_device_read, explicit_study, page_operation, saved_record_only, study_followup
     scope_parts = _SOURCE_SCOPE_RESET.split(_scope_instruction_text(message or ""))
     text = scope_parts[-1]
-    closed_record = bool(_scope_match(_NO_OUTSIDE_INFERENCE, text) and ('「」' in text or _FRESH_MATERIAL.search(text)))
+    closed_record = bool(
+        (_scope_match(_NO_OUTSIDE_INFERENCE, text) or _scope_match(_NO_OTHER_MATERIAL, text))
+        and ('「」' in text or _FRESH_MATERIAL.search(text))
+        and _DELIVERY_TASK.search(text)
+    )
     provided = _limits_provided_material(text) or attachment_only(text) or closed_record
     knowledge = None
     citation_denied = False
@@ -362,6 +422,8 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
                          and not mixed)
     if textbook_requested and knowledge is None:
         knowledge = True
+    if provided and knowledge is True and not _requests_independent_knowledge(text):
+        knowledge = None
     if textbook_only and not explicit_device_read(text):
         return EvidenceScope(False, False, True, textbook_only=True)
     if not provided and not explicit_device_read(text) and not page_operation(text, None):

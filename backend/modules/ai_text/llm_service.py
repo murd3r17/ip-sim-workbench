@@ -1256,6 +1256,13 @@ WebSSH终端（做命令类实验的主战场）：
             "纯知识问题不必复述无关的当前页面/设备状态；用户要求区分现场时再明确缺失证据。"
         )
         from .response_length import length_instruction
+        if ui.get('skill_id') in {'knowledge_answer', 'troubleshooting'} and not provided_only:
+            if re.search(r'对照|区分|各自|分别|两(?:者|种情况)|怎么分辨', message):
+                instruction += ('逐个沿用提问者要区分的对象，给每个对象各自的判据。'
+                                '教材中的其他步骤仅在能解释这些判据时引用。')
+            if re.search(r'计数|累计|增量|百分比|占比|增长率', message):
+                instruction += ('解释读数时分别说明测量对象、时间窗口、计数变化及可比较的总量。'
+                                '题设缺少分母或采样条件时说明可判断到哪一步。')
         instruction += length_instruction(message)
         tools_block = ("\n\n本次只读工具结果（失败/拒绝/截断不证明设备正常）:\n"
                        + bounded_text("\n---\n".join(tool_results), 9000)) if tool_results else ""

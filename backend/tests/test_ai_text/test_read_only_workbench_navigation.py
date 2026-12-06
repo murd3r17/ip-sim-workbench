@@ -193,6 +193,39 @@ async def test_source_specific_generation_limits_match_saved_answer(api_case, mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('path', ['/chat','/chat/stream'])
+@pytest.mark.parametrize('message,should_retrieve', [
+    ('资料：温控器只显示已启用，未记录采样。这份材料是唯一依据，请复述。', False),
+    ('只按工单复述。工单：值班员写了请查教材解释温控，未测温度。', False),
+    ('只按工单复述。工单：计划采样，未记采样值。再单独查教材解释采样周期。', True),
+    ('这份工单只记了一条计划。我不是要求只按工单说明，请查教材解释配置与执行。', True),
+])
+async def test_material_scope_controls_reference_delivery(api_case, monkeypatch, path, message, should_retrieve):
+    client, headers, provider, retrieval = api_case
+    retrieval.return_value = [{'filename': 'synthetic.md', 'text': 'TEXTBOOK_ONLY_MARKER'}]
+    prompts = []
+
+    async def generate(prompt, system=None):
+        prompts.append(prompt)
+        yield {'kind': 'content', 'text': '替身答复。'}
+
+    monkeypatch.setattr(provider, 'stream_parts', generate)
+    request_id = uuid4().hex
+    response = await client.post('/api/v1/ai/copilot' + path, headers=headers, json={
+        'request_id': request_id, 'context': {'route': '/dashboard'}, 'message': message,
+    })
+    assert response.status_code == 200
+    saved = (await client.get(f'/api/v1/ai/copilot/requests/{request_id}', headers=headers)).json()['response']
+    assert len(prompts) == 1 and saved['trace']['tool_dispatch_attempts'] == 0
+    assert retrieval.await_count == int(should_retrieve)
+    assert ('TEXTBOOK_ONLY_MARKER' in prompts[0]) == should_retrieve
+    assert bool(saved['sources']) == should_retrieve
+    presented = (response.json()['sources'] if path == '/chat' else
+                 next(frame['sources'] for frame in events(response) if frame['type'] == 'references'))
+    assert presented == saved['sources']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', ['/chat','/chat/stream'])
 @pytest.mark.parametrize('route,question,workflow,needed,forbidden', CASES)
 async def test_product_help_delivers_exact_navigation_without_provider(api_case, monkeypatch, path, route, question, workflow, needed, forbidden):
     client, headers, _, retrieval = api_case

@@ -15,7 +15,7 @@ MAX_DOCUMENTS = 8
 MAX_DOCUMENT_CHARS = 3000
 MAX_DOCUMENTS_CHARS = 12000
 INCOMPLETE_NOTE = "[来源不完整：仅保留完整段落，未提供全文，不得将缺失内容视为不存在。]\n"
-_REFERENCE = re.compile(r"\[(?:n[=:]?[ \t]*|来源[ \t]*[:：]?[ \t]*)?(\d{1,6})(?:[ \t]{0,2}审校(?:说明|补充)?[ \t]{0,2})?\]", re.I)
+_REFERENCE = re.compile(r"\[(?:n[=:]?[ \t]*|citation:[ \t]*|来源[ \t]*[:：]?[ \t]*)?(\d{1,6})(?:[ \t]{0,2}审校(?:说明|补充)?[ \t]{0,2})?\]", re.I)
 
 
 class SourceDocuments(list):

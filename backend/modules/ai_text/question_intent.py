@@ -334,7 +334,19 @@ def previous_citation_status_question(text: str) -> bool:
 def runtime_mode_question(text: str, route: str | None) -> bool:
     workbench = (route in {None, '/', '/dashboard', '/webssh', '/training'} or (route or '').startswith('/webssh/')
                  or bool(re.search(r'工作台|首页|终端横幅', text)))
-    return bool(workbench and _RUNTIME_MODE.search(text) and _RUNTIME_MODE_CHECK.search(text) and not explicit_study(text))
+    if not workbench or explicit_study(text):
+        return False
+    # The mode and the question about it must share a subject. An experiment
+    # mentioned in the introduction does not qualify a later protocol question.
+    for sentence in re.split(r'[。；;！？!?\n]', skills._scope_instruction_text(text)):
+        if not (_RUNTIME_MODE.search(sentence) and _RUNTIME_MODE_CHECK.search(sentence)):
+            continue
+        if (_EXPLICIT_UI_CONTEXT.search(sentence) or '首页' in sentence
+                or re.search(r'接入(?:方式|模式)|终端(?:模式|横幅)|'
+                             r'(?:模拟|仿真|演练|真机).{0,10}(?:还是|或是|与|和|切换|辨别|区分)|'
+                             r'(?:真实|正式|真机)(?:环境|连接|核验|验收)|是(?:否|不是)模拟|用的是哪种', sentence)):
+            return True
+    return False
 
 
 def config_change_log_question(text: str, route: str | None, selected_kind: str | None = None) -> bool:

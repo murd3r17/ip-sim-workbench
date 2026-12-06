@@ -586,6 +586,11 @@ class KnowledgeService:
         if pages and (pages[0] < 1 or pages[1] < pages[0]):
             return []
 
+        # A uniquely named exercise is an evidence boundary: another lab's
+        # identically named device cannot supply this lab's observations.
+        if document_ids is None and not (pages or phrases):
+            document_ids = edition.named_experiment_scope(query)
+
         keyword = edition.keyword_index
         available, candidates = await keyword.search_pages(terms, max(limit * 5, 16), document_ids=document_ids,
                                                           pages=pages, phrases=phrases)

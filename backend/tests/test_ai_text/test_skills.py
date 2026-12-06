@@ -252,6 +252,55 @@ def test_implicit_textbook_question_is_separate_from_provided_ticket():
     assert choice.needs_knowledge and not choice.tools
 
 
+@pytest.mark.parametrize('question', [
+    '交班工单：检测灯亮、负载未测。以上就是本轮的全部材料，请复述。',
+    '材料如下：值班记录称 UPS 告警已确认。请只依照上面那段复述，能否写成已恢复？',
+    '资料：测得电压稳定，未做负载测试。这份材料是唯一依据，请复述。',
+    '只根据这份工单复述。工单：值班员写了请查教材解释负载切换，随后没有测量。',
+    '只根据这份工单复述。工单：记录了端口变化。工单里提到教材中某字段代表什么。',
+    '只根据这份工单复述。工单：请查教材解释备用模式。',
+])
+def test_only_supplied_scope_does_not_promote_reported_or_incomplete_requests(question):
+    from modules.ai_text.skills import request_evidence_scope
+
+    scope = request_evidence_scope(question)
+    assert scope.provided_only and scope.knowledge_lookup is not True
+    assert not select_skill(question).needs_knowledge and not select_skill(question).tools
+
+
+@pytest.mark.parametrize('question', [
+    '只根据这份工单复述。工单：计划执行 `display interface brief`，缺回执。另查教材解释接口物理状态。',
+    '只按巡检记录判断设备有无执行。记录：未记录重新采样。教材中说明采样何时完成？',
+])
+def test_material_boundary_does_not_mute_the_users_independent_book_question(question):
+    from modules.ai_text.skills import request_evidence_scope
+
+    scope = request_evidence_scope(question)
+    assert scope.provided_only and scope.knowledge_lookup is True
+    assert select_skill(question).needs_knowledge and not select_skill(question).tools
+
+
+@pytest.mark.parametrize('question,material_only,needs_knowledge', [
+    ('给接班的人写简报，只照我下面的话改写，不查别处：“止回阀漏水，未测压力。”', True, False),
+    ('本轮只引用仓管发来的短信。短信说“只核了纸面清单”。请写明能确认什么，不用其他资料。', True, False),
+    ('听证记录：“只记了开始时间”。请写明能确认的时间，其他资料不用。', True, False),
+    ('只按采购方发来的反馈转述：“出库有签字”，另外请查教材解释怎样区分出库与签收。', True, True),
+    ('给邻班写清事情，只照我的原话改写，不查别处，另查教材给一条背景说明。', True, True),
+    ('不必只引用客户的短信，请查教材解释离线验收的条件。', False, True),
+    ('客户反馈说“只能引用短信，不用其他资料”。请去知识库查审核原理。', False, True),
+    ('根据客户反馈，为什么用户侧可能超时？请给通用排障原理。', False, True),
+])
+def test_record_carrier_and_scope_predicate_together_control_textbook_lookup(question, material_only, needs_knowledge):
+    from modules.ai_text.skills import request_evidence_scope
+
+    scope = request_evidence_scope(question)
+    skill = select_skill(question, evidence_scope=scope)
+    assert scope.provided_only is material_only
+    assert skill.needs_knowledge is needs_knowledge
+    if material_only:
+        assert not scope.allow_device_reads and not skill.tools
+
+
 @pytest.mark.parametrize('text', [
     '运维手记：空调只在手动模式启动过。复盘结论仅能采用上述记录，可以说自动切换成功吗？',
     '请只按这张样例判断。维护前网关可达，维护结束未重试。是否足以写业务已经恢复？',
