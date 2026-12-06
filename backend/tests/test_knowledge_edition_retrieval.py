@@ -672,3 +672,17 @@ async def test_reviewed_note_and_caption_open_on_their_visible_page(service, tmp
 
     assert await service.search(f'查找原句“{original_only}”') == []
     service.provider.search.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_natural_field_facet_ignores_conversation_prefix_without_loosening_source_binding(service, tmp_path):
+    from modules.knowledge.query_focus import QueryFocus
+
+    sentence = 'QSTAR 的 PulseLimit 字段限制当前窗口的有效脉冲数量。'
+    edition = _edition(tmp_path / 'field-edition', reviewed_page=sentence)
+    focus = QueryFocus('QSTAR 我学时把 Pulse_Limit', 'QSTAR', '我学时把 Pulse_Limit')
+    hits = await service._focused_originals(edition, 'textbook-audit', [focus], 2, natural=True)
+    assert hits and sentence in hits[0]['text']
+    assert hits[0]['page'] == 4 and hits[0]['document_version'] and hits[0]['section_id']
+    # The older exact facet policy remains available for command/observation requests.
+    strict = await service._focused_originals(edition, 'textbook-audit', [focus], 2)
+    assert strict == []

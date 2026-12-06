@@ -3,13 +3,14 @@ from modules.ai_text.retrieval import rerank, protocol_context
 
 
 def test_local_query_expansion_uses_only_named_protocol_and_whole_acronyms():
-    from modules.ai_text.retrieval import expand_query, has_named_details
+    from modules.ai_text.retrieval import expand_query, secondary_local_query
 
     assert "ExStart" not in expand_query("聚合接口的状态能说明什么？")
     assert "ExStart" in expand_query("OSPF 邻居状态怎么变化？")
     assert "SSH Telnet" not in expand_query("如何看 sshd 的运行状态？")
-    assert has_named_details("一边是 P2P，一边是 Broadcast，OSPF 能建邻接吗？")
-    assert not has_named_details("OSPF 是什么，OSPF 有什么用？")
+    question = "一边是 P2P，一边是 Broadcast，OSPF 能建邻接吗？"
+    assert secondary_local_query(question, expand_query(question)) == expand_query(question)
+    assert not secondary_local_query("OSPF 是什么，OSPF 有什么用？", "OSPF LSA")
 
 
 def test_original_and_expanded_preserve_distinct_passages_without_padding():
@@ -26,6 +27,16 @@ def test_original_and_expanded_preserve_distinct_passages_without_padding():
     assert hits == [field, mechanism]
     assert merge_local_passages([], [field], question, 6) == [field]
     assert merge_local_passages([], [], question, 6) == []
+
+
+def test_separate_technical_question_keeps_its_own_terms():
+    from modules.ai_text.retrieval import secondary_local_query
+
+    question = "上游启用了 XLink。YPath 的计数怎么判读？随后还有 ZSync 的状态。"
+    assert secondary_local_query(question, question) == "YPath 的计数怎么判读"
+    question = "XLink 和 YPath 有何区别？"
+    assert not secondary_local_query(question, question)
+    assert not secondary_local_query("XLink 和 YPath。怎么查《ZSync 实验手册》？", "其他")
 
 def test_rerank_prefers_lexical_overlap():
     hits = [

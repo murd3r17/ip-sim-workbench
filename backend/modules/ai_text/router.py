@@ -32,7 +32,7 @@ from modules.ai_text.draft_environment import resolve_draft_environment, blocked
 from modules.ai_text.skills import knowledge_retrieval_query, request_evidence_scope, select_skill
 from modules.ai_text.question_intent import new_device_read_scope
 from modules.ai_text.kb_cache import cached_search
-from modules.ai_text.retrieval import clean_chunk, expand_query, has_named_details, merge_local_passages, rerank
+from modules.ai_text.retrieval import clean_chunk, expand_query, merge_local_passages, rerank, secondary_local_query
 from modules.ai_text.context_bundle import answer_references, prepare_sources, source_documents
 from modules.ai_text import lexical_index
 from modules.ai_text.protect_ports import load_protected_interfaces
@@ -435,13 +435,19 @@ async def _retrieve(message: str, top_k: int, cancel_event=None) -> list[dict]:
     candidate_budget = max(top_k * 4, 20)
     # Preserve explicit roles and fields when broad synonyms describe a
     # different aspect of the same protocol. Split the existing local budget.
-    if (expanded != message and has_named_details(message) and isinstance(service, KnowledgeService)
-            and service.provider.name == "local" and os.environ.get("AI_DUAL_RETRIEVAL") != "1"):
+    if (isinstance(service, KnowledgeService) and service.provider.name == "local"
+            and os.environ.get("AI_DUAL_RETRIEVAL") != "1" and (secondary := secondary_local_query(message, expanded))):
         half = candidate_budget // 2
         original = await cached_search(service, message, half)
         if original and all(hit.get("retriever") == "reviewed_excerpt" for hit in original):
             return original[:top_k]
-        related = await cached_search(service, expanded, candidate_budget - half)
+        try:
+            related = await cached_search(service, secondary, candidate_budget - half)
+        except Exception:
+            if not original:
+                raise
+            logger.warning("copilot_secondary_search_unavailable")
+            related = []
         return merge_local_passages(original, related, message, top_k)
     vector_hits: list[dict] = []
     retrieval_error = None

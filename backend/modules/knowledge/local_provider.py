@@ -331,12 +331,44 @@ def _explanation_query(query: str) -> bool:
     )
 
 
-def _ordinary_passage_rank(ranked, query, weights):
+def _ordinary_edition_question(query: str) -> bool:
+    """Keep literal observations and named source locators on their old path."""
+    return bool(re.search(r"[？?]|为什么|为何|什么|如何|怎么|解释|代表|意味|不一定|正常|区别|是否|能不能|会有|哪", query)
+                and not re.search(r"回显|读回|截图|原图|哪(?:一)?[行列]|表[里中格]|图[里中上]|\b[Rr]\d+\b", query))
+
+
+def _question_content(query: str) -> str:
+    """Drop reading/format instructions, never stated network conditions."""
+    kept = []
+    for clause in re.split(r"[，,。；;！？!?：:\n]", query):
+        clause = clause.strip()
+        if (re.fullmatch(r"(?:上面|前面|之前|刚才).{0,30}(?:记录|现场|工单).{0,12}放一边", clause)
+                or re.fullmatch(r"(?:这次|本次)?(?:只|仅)?(?:查|看|参考|依据)(?:随包|本地|这本)?(?:教材|资料|原文)", clause)
+                or re.fullmatch(r"(?:请|帮我)?(?:用.{0,8}(?:句话|句|字)(?:回答|解释)|给(?:个)?简短答案)", clause)
+                or re.fullmatch(r"(?:有.{0,8}(?:依据|出处).{0,8}(?:列|标|给).{0,4}|(?:并)?给(?:能核对|可靠)的出处)", clause)):
+            continue
+        kept.append(clause)
+    return "，".join(kept) or query
+
+
+def _explanatory_headings(text: str) -> str:
+    # Reading editions contain both Markdown subheadings and bold paragraph
+    # leads. Chapter/navigation headers preceding the page anchor are context,
+    # not the subject of every paragraph on every page in that chapter.
+    page = _PAGE_HEADING.search(text)
+    local = text[page.end():] if page else text
+    titles = [local[start:end] for kind, start, end in blocks(local)
+              if kind == "heading" and not _PAGE_HEADING.match(local[start:end])]
+    titles.extend(re.findall(r"(?m)^\s*\*\*([^*\n]{2,100})\*\*", local))
+    return " ".join(titles)
+
+
+def _ordinary_passage_rank(ranked, query, weights, *, edition=False):
     """Prefer the requested explanation over incidental words in lab transcripts.
 
     The heading and prose signals come from each source, not a question/answer
     lookup. Explicit command/output requests keep the ordinary lexical ranking.
-    Frozen editions retain their separate page-aware and literal-scope ranking.
+    Edition explanations use page-local headings; literal scope remains separate.
     """
     if not ranked or not weights:
         return ranked
@@ -357,7 +389,7 @@ def _ordinary_passage_rank(ranked, query, weights):
                 code_size += end - start
             else:
                 prose.append(value)
-        heading = " ".join(headings)
+        heading = _explanatory_headings(chunk["text"]) if edition else " ".join(headings)
         content = "\n".join(prose)
         heading_tokens = set(_query_tokens(heading))
         coverage = sum(value for term, value in important.items() if term in heading_tokens) / total
@@ -365,7 +397,8 @@ def _ordinary_passage_rank(ranked, query, weights):
         phrases = {run[i:i + 4] for run in _CJK_RE.findall(heading) for i in range(len(run) - 3)}
         phrase_match = min(1.0, sum(phrase in query_compact for phrase in phrases) / 3)
         score += ceiling * (.65 * coverage + .25 * phrase_match + .8 * identifier_coverage)
-        if re.search(r"实验任务|实验介绍|实验背景|学习目标|组网介绍|课后练习|复习题|思考题", heading):
+        if (re.search(r"实验任务|实验介绍|实验背景|学习目标|组网介绍|课后练习|复习题|思考题", heading)
+                or (edition and "缩略语" in heading)):
             score *= .55
         elif _OUTLINE.search(content[:120]):
             score *= .7
@@ -555,10 +588,11 @@ class LocalKnowledgeProvider(KnowledgeProvider):
                         if evidence_page:
                             page_terms.setdefault(page_key, set()).update(counts)
                     if evidence_page:
-                        if not frozen:
-                            for kind, start, end in blocks(chunk):
-                                if kind == 'heading':
-                                    heading_terms.update(_query_tokens(chunk[start:end]))
+                        for kind, start, end in blocks(chunk):
+                            if kind == 'heading' and (not frozen or not _PAGE_HEADING.match(chunk[start:end])):
+                                heading_terms.update(_query_tokens(chunk[start:end]))
+                        if frozen:
+                            heading_terms.update(_query_tokens(_explanatory_headings(chunk)))
                         df.update(counts.keys())
                         ranked_count += 1
                         ranked_length += len(tokens)
@@ -582,6 +616,26 @@ class LocalKnowledgeProvider(KnowledgeProvider):
         return {token: (.75 if token.startswith("concept=") else 1.0)
                 * math.log1p((total - self._df[token] + 0.5) / (self._df[token] + 0.5))
                 for token in sorted(set(query_tokens)) if token in self._df}
+
+    def _identifier_variants(self, tokens):
+        """Match separator spelling and a stated abbreviated field to source forms.
+
+        This only expands retrieval tokens; quotations and explicit lookups are
+        unchanged. Every added form must actually occur in this source index.
+        """
+        variants = set()
+        identifiers = [term for term in self._df if re.fullmatch(r'[a-z][a-z0-9_-]+', term)]
+        for token in set(tokens):
+            if not re.fullmatch(r'[a-z][a-z0-9]*[_-][a-z][a-z0-9_-]*', token):
+                continue
+            key = re.sub(r'[_-]', '', token)
+            found = []
+            for term in identifiers:
+                other = re.sub(r'[_-]', '', term)
+                if other == key or (len(key) >= 6 and other.startswith(key) and len(other) <= len(key) + 6):
+                    found.append(term)
+            variants.update(sorted(found, key=lambda term: (len(term), term))[:6])
+        return variants
 
     def _score(self, weights: dict[str, float], chunk: dict[str, Any]) -> float:
         if not weights or not chunk["counts"] or self._avgdl <= 0:
@@ -848,10 +902,16 @@ class LocalKnowledgeProvider(KnowledgeProvider):
 
         return await asyncio.to_thread(search)
 
-    def _search_locked(self, query: str, top_k: int, *, document_ids=None, pages=None, phrases=(), ready=False) -> list[dict[str, Any]]:
+    def _search_locked(self, query: str, top_k: int, *, document_ids=None, pages=None, phrases=(), ready=False,
+                       natural_ranking=True) -> list[dict[str, Any]]:
         peer_lookup = ospf_peer_lookup(query or "") or (query or "").strip().casefold() == OSPF_PEER_COMMAND
         alias = OSPF_PEER_COMMAND if peer_lookup else technical_aliases(query or "")
         query_text = f"{query} {alias}" if alias else query or ""
+        natural_question = (natural_ranking and ready and self.frozen_documents is not None
+                            and document_ids is None and not (pages or phrases)
+                            and _ordinary_edition_question(query) and _explanation_query(query))
+        if natural_question:
+            query_text = _question_content(query_text)
         query_tokens = _edition_tokens(passage_query(query_text), query=True) if ready and not phrases else _query_tokens(query_text)
         if not query_tokens and not (ready and (pages or document_ids or phrases)):
             return []
@@ -860,12 +920,15 @@ class LocalKnowledgeProvider(KnowledgeProvider):
         total = self._ranked_count
         if not total:
             return []
+        if natural_question:
+            query_tokens.extend(self._identifier_variants(query_tokens))
         weights = self._weights(query_tokens, total)
         intent = passage_intent(query) if ready else None
         protocols = protocol_names(query)
         short_subject = next(iter(protocols)) if not alias and len(protocols) == 1 and len(set(query_tokens)) <= 6 and len(query) <= 22 else None
         prefer_explanation = short_subject is not None and introductory_query(query)
-        ordinary_explanation = self.frozen_documents is None and not (peer_lookup or prefer_explanation) and _explanation_query(query)
+        ordinary_explanation = ((self.frozen_documents is None or natural_question)
+                                and not (peer_lookup or prefer_explanation) and _explanation_query(query))
         if ordinary_explanation:
             # Source headings identify recurring subject vocabulary without a
             # fixed topic list. Narrative wording and incidental example numbers
@@ -922,9 +985,9 @@ class LocalKnowledgeProvider(KnowledgeProvider):
             ranked.append((score, chunk, passage))
         ranked.sort(key=lambda item: item[0], reverse=True)
         if ordinary_explanation:
-            ranked = _ordinary_passage_rank(ranked, query, weights)
+            ranked = _ordinary_passage_rank(ranked, query_text if natural_question else query, weights, edition=natural_question)
         if ready and len(weights) > 4 and not (literals or peer_lookup or prefer_explanation):
-            ranked = _priority_rank(ranked, query, weights, self._page_terms)
+            ranked = _priority_rank(ranked, query_text if natural_question else query, weights, self._page_terms)
         best = ranked[0][0]
         if ready and not literals:
             ranked = _distinct_pages(ranked)
@@ -952,6 +1015,22 @@ class LocalKnowledgeProvider(KnowledgeProvider):
             if self.frozen_documents is not None:
                 result["page"] = chunk["page"]
             results.append(result)
+        if natural_question:
+            # Explanation ranking must not erase useful conditional/example
+            # evidence. Interleave the original lexical channel, deduplicated
+            # by source page; exact locators never take this branch.
+            lexical = self._search_locked(query, limit, ready=True, natural_ranking=False)
+            merged, seen = [], set()
+            for index in range(max(len(results), len(lexical))):
+                for channel in (results, lexical):
+                    if index >= len(channel):
+                        continue
+                    hit = channel[index]
+                    identity = (hit["document_id"], hit.get("page"))
+                    if identity not in seen:
+                        seen.add(identity)
+                        merged.append(hit)
+            return merged[:limit]
         return results
 
     async def ask(

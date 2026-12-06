@@ -224,6 +224,14 @@ def test_ticket_scope_does_not_treat_indirect_instructions_as_global_search(text
     ('请不要只查随包教材，必要时也可补充常识。', False, False, True),
     ('仅按这张工单判断当晚现象。别补随包教材或猜设备状态。', True, False, False),
     ('工单只写：只发现出口 Up。工单与本地教材各用一点，请分开讲原理和实际已知。', True, False, True),
+    ('维护记录：只有批准。仅拿这条记录当作本轮判断依据，能不能写成已执行？', True, False, None),
+    ('只用我贴的材料作为结论依据。别引教材。温控开关已经设置，运行过了吗？', True, False, False),
+    ('只拿前述回显当证据。别引任何随包教材。请说明看得出什么。', True, False, False),
+    ('不用要求只拿这份记录当依据。请另查教材说明安全边界。', False, False, True),
+    ('变更报告写道：只拿这份记录当依据。请另查教材。', False, False, True),
+    ('不是说别引教材。请查随包课本说明重试条件。', False, False, True),
+    ('用工单说明发生了什么。工单段别引教材，另查随包教材解释原理。', False, False, True),
+    ('工单：只拿这份记录当依据。请查教材解释原理。', False, False, True),
 ])
 def test_evidence_scope_decisions_ignore_quoted_speech_and_preserve_source_families(text, provided, strict, lookup):
     from modules.ai_text.skills import request_evidence_scope

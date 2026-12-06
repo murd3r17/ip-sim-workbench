@@ -288,12 +288,9 @@ def rerank(hits: list[dict] | None, query: str, top_k: int, alpha: float = 0.3,
 # C-R3 6.4：同 K 条件下验证过的网络术语扩展（覆盖 0.692→0.744，任一命中 0.812→0.938）
 SYNONYMS = {
     "qinq": "QinQ 双层 VLAN 标签 stack-vlan 灵活 QinQ",
-    "vrrp": "VRRP 虚拟路由冗余 主备 抢占 Master Backup",
     "mstp": "MSTP 多生成树 实例 MSTI VLAN 映射",
     "ospf": "OSPF 链路状态 LSA LSDB 邻居 区域",
     "bgp": "BGP 选路 Local_Preference AS_PATH 路由",
-    "acl": "ACL 访问控制列表 规则 匹配 通配符",
-    "ssh": "SSH Telnet 安全加固 认证 ACL",
     "hrp": "HRP 双机热备 心跳 VGMP 同步",
     "排障": "故障排查 分层 分段 定位 现象 范围 证据 假设 验证",
     "排查": "故障排查 分层 分段 定位 现象 范围 证据 假设 验证",
@@ -320,19 +317,41 @@ def expand_query(query: str) -> str:
             and re.search(r'怎么配|如何配|怎样配|配置步骤|配置方法|基本配置|如何设置|怎么设置',query or '')
             and not re.search(r'无需|不(?:需|用|要).*配',query or '')):
         return (query or '') + ' SSH 基本配置 用户 认证 公钥'
-    extra = [value for key, value in SYNONYMS.items()
-             if (key != "状态" or "ospf" in _protocols(query))
-             and re.search(r"(?<![a-z0-9_])" + re.escape(key) + r"(?![a-z0-9_])"
-                           if key.isascii() else re.escape(key), query or "", re.I)]
+    extra = []
+    for key, value in SYNONYMS.items():
+        if key == "状态" and "ospf" not in _protocols(query):
+            continue
+        pattern = re.escape(key)
+        if key.isascii():
+            pattern = rf"(?<![a-z0-9_]){pattern}(?![a-z0-9_])"
+        if re.search(pattern, query or "", re.I):
+            extra.append(value)
     if _vrrp_transition_question(query or ''):
         extra.append('优先级 Priority 选举 通告 MASTER_DOWN 定时器 抢占模式')
     return (query or "") + (" " + " ".join(extra) if extra else "")
 
 
-def has_named_details(question: str) -> bool:
-    """An acronym plus a named role, field or state can focus a local lookup."""
-    names = re.findall(r"(?<![a-z0-9_])[a-z][a-z0-9_-]+", question.casefold())
-    return len(set(names)) >= 2
+def _named_details(text: str) -> set[str]:
+    return set(re.findall(r"(?<![a-z0-9_])[a-z][a-z0-9_-]+", text.casefold()))
+
+
+def secondary_local_query(question: str, expanded: str) -> str:
+    """Find an independently worded technical ask obscured by other topics.
+
+    Keep the full query as the primary channel. Never isolate a quoted example
+    or a pointer to a book, page or earlier source.
+    """
+    full_names = _named_details(question)
+    if len(full_names) < 2 or re.search(r'[`《》“”「」"]|(?:PDF|第)\s*\d+\s*页', question, re.I):
+        return ""
+    for clause in re.split(r'[。？！?!；;\n]', question):
+        clause = clause.strip()
+        if not (5 <= len(clause) < len(question)) or not re.search(r'怎么|如何|为什么|分别|有何|区别|什么作用', clause):
+            continue
+        words = _named_details(clause)
+        if words and full_names - words and not re.search(r'教材|出处|引用|工单|不(?:查|问|看)', clause):
+            return clause
+    return expanded if expanded != question else ""
 
 
 def merge_local_passages(original, expanded, question, limit):
@@ -340,15 +359,21 @@ def merge_local_passages(original, expanded, question, limit):
     seen = set()
     result = []
     groups = [rerank(hits, question, limit) for hits in (original, expanded)]
-    for index in range(max(map(len, groups))):
-        for group in groups:
-            if index >= len(group):
-                continue
-            hit = group[index]
-            identity = (hit.get("document_id") or hit.get("filename"), hit.get("text") or hit.get("content"))
-            if identity not in seen:
+    pending = [iter(group) for group in groups]
+    while len(result) < limit and pending:
+        active = []
+        for stream in pending:
+            for hit in stream:
+                identity = (hit.get("document_id") or hit.get("filename"), hit.get("text") or hit.get("content"))
+                if identity in seen:
+                    continue
                 seen.add(identity)
                 result.append(hit)
+                active.append(stream)
+                break
+            if len(result) == limit:
+                break
+        pending = active
     result = _configuration_coverage(result, question, limit)
     return _comparison_coverage(result, question, limit)
 

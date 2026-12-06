@@ -125,7 +125,7 @@ async def test_source_limited_reports_and_technical_questions_reach_the_expected
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('path', ['/chat','/chat/stream'])
-@pytest.mark.parametrize('scope', ['mixed', 'textbook', 'textbook_empty'])
+@pytest.mark.parametrize('scope', ['mixed', 'textbook', 'textbook_empty', 'ticket'])
 async def test_source_specific_generation_limits_match_saved_answer(api_case, monkeypatch, path, scope):
     client, headers, provider, retrieval = api_case
     retrieval.return_value = ([] if scope == 'textbook_empty' else
@@ -139,6 +139,9 @@ async def test_source_specific_generation_limits_match_saved_answer(api_case, mo
 
     monkeypatch.setattr(provider, 'stream_parts', generate)
     question = (
+        '值班记录：更换模块已获批准，表里没有执行回执。仅拿这条记录当本次判断依据，'
+        '是否已经更换？这一问别引随包教材。'
+        if scope == 'ticket' else
         '工单只写：管理口显示 Up，访问没有测。请把工单和教材各用一点。教材里生成树如何计算路径？'
         '按工单，能否确认用户转发？'
         if scope == 'mixed' else
@@ -155,7 +158,10 @@ async def test_source_specific_generation_limits_match_saved_answer(api_case, mo
     })
     assert response.status_code == 200, response.text
     saved = (await client.get(f'/api/v1/ai/copilot/requests/{request_id}', headers=headers)).json()['response']
-    retrieval.assert_awaited_once()
+    if scope == 'ticket':
+        retrieval.assert_not_awaited()
+    else:
+        retrieval.assert_awaited_once()
     assert saved['trace']['tool_dispatch_attempts'] == 0
     visible = (response.json()['answer'] if path == '/chat' else
                ''.join(frame['text'] for frame in events(response) if frame['type'] == 'token'))
@@ -165,6 +171,12 @@ async def test_source_specific_generation_limits_match_saved_answer(api_case, mo
         assert '暂无法按教材给出解释' in visible
         return
     (prompt, system), = captured
+    assert saved['trace']['model_calls'] == 1
+    if scope == 'ticket':
+        assert not saved['sources'] and saved['knowledge_status'] == 'not_requested'
+        assert '是否执行未知' in system and '是否执行未知' in prompt
+        assert 'SOURCE_ONLY_STP_SUPPORT' not in prompt
+        return
     assert question in prompt and 'SOURCE_ONLY_STP_SUPPORT' in prompt and len(saved['sources']) == 1
     assert 'OLD_REPORT_VALUE' not in prompt and 'OLD_UNVERIFIED_ASSISTANT_VALUE' not in prompt
     if scope == 'mixed':
@@ -173,6 +185,7 @@ async def test_source_specific_generation_limits_match_saved_answer(api_case, mo
         assert '只接受教材依据' in system and '可以标明通用知识补充' not in prompt
         assert '逐项把直接支持的答复和未找到出处的子问分开写' in prompt
         assert '须明确标为补充' not in system and '环节标为通用补充' not in system
+        assert '先用题目已给的条件直接作答' in system and '保留正文里的例外与前提' in system
 
 
 @pytest.mark.asyncio

@@ -91,10 +91,11 @@ WORKBENCH_CONTROLS = {
 }
 
 _SUPPLIED_SOURCE = (
-    r"(?:(?:以下|下面|下列|以上|上述|所给|给定|我(?:刚才|刚|所)?(?:给(?:出)?|提供|写|贴(?:出)?|发(?:来|出)?|提交)|"
+    r"(?:(?:以下|下面|下列|以上|上述|前述|所给|给定|我(?:刚才|刚|所)?(?:给(?:出)?|提供|写|贴(?:出)?|发(?:来|出)?|提交)|"
     r"我这条|本(?:条|份|张|段)|(?:这|那)(?:条|份|张|段)|这些|该|粘贴|贴出)的?\s*)*"
     r"(?:工单|回显|(?:实验)?(?:样例|样本)|材料|拓扑文字|文字拓扑|文字|文本|附件|台账|摘录|观察记录|工作记录|记录|描述|话)"
 )
+_NON_RESTRICTION = r"(?:并不是|并非|不是|不要|不用|不必|无需|不需要|没必要|不要求|别)\s*(?:说|要求|指)?\s*$"
 _ONLY_PROVIDED = re.compile(
     r"(?<!不要)(?<!不用)(?<!不必)(?<!无需)(?<!不是)(?<!并非)(?<!不)(?<!别)(?:只|仅)(?:能|许|准)?\s*"
     r"(?:(?:依据|根据|基于|使用|参考|分析|按|看|凭|用)\s*(?:" + _SUPPLIED_SOURCE + r"|[「“\"]|[：:])"
@@ -103,8 +104,13 @@ _ONLY_PROVIDED = re.compile(
     + _SUPPLIED_SOURCE + r"[^。；，,\n]{0,12}(?:为|当作|作为)\s*(?:本题|本轮)?唯一(?:的)?(?:依据|来源|证据)"
 )
 _HISTORICAL_SOURCE = r"(?:(?:原(?:始|先|来)?|旧|历史|先前|此前|刚才|上次|上一轮|当时)的?\s*)?" + _SUPPLIED_SOURCE
-_SCOPE_ROUND = r"(?:(?:本轮|本题|这轮|这次|此次)的?\s*)?"
+_SCOPE_ROUND = r"(?:(?:本轮|本题|本次|这轮|这次|此次)的?\s*)?"
 _SCOPE_EVIDENCE = r"(?:结论|判断|分析|复盘)?(?:依据|证据|来源)"
+_TREAT_AS_ONLY_EVIDENCE = re.compile(
+    rf"(?:只|仅)(?:能|可|允许)?\s*(?:拿|把|将|用)\s*{_HISTORICAL_SOURCE}\s*"
+    rf"(?:当作|当成|作为|用作|当)\s*{_SCOPE_ROUND}(?:唯一(?:的)?)?{_SCOPE_EVIDENCE}"
+    rf"(?=\s*(?:[，、。；：！,;:!?？]|$))"
+)
 _DECLARED_PROVIDED = re.compile(
     rf"(?:(?:证据范围|来源范围|来源限定)\s*[：:]\s*)?"
     rf"(?:{_HISTORICAL_SOURCE}\s*(?:就是|是|为|作为)\s*{_SCOPE_ROUND}(?:唯一|仅有)(?:的)?{_SCOPE_EVIDENCE}"
@@ -122,6 +128,11 @@ _SOURCE_SCOPE_RESET = re.compile(
     r"(?=[\s：:，,。；;？！?!]|$)"
 )
 _QUOTED_MATERIAL = re.compile(r'「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|\x60[^\x60\n]*\x60|(?m:^[ \t]*>[^\n]*)')
+_REPORTED_INSTRUCTION = re.compile(
+    r"(?:工单|原话|回显|日志|报告|说明|教材|例题|样例|材料|对话)(?:里|上|中)?\s*"
+    r"(?:(?:写道|写的是|说|要求|注明|记载|提到)(?:[：:]|(?=只|仅|别|不要|不用))|[：:]\s*(?=只|仅|别|不要|不用))"
+    r"[^，,。；;！!？?\n]*"
+)
 _SCOPE_SENTENCE = re.compile(r"([^。；;！!？?\n]*)(?:([。；;！!？?\n])|$)")
 _SOURCE_DENIAL = r"(?:不要|不用|无需|无须|不必|禁止|别|不)\s*(?:主动|再|尝试|去|另外)?\s*"
 _JOINED_REQUEST = r"\s*(?:或|和|与|及|以及|、)\s*"
@@ -142,8 +153,10 @@ _NO_OTHER_MATERIAL = re.compile(
     r"(?:查(?:找|阅|询)?|检索|搜索|读取|参考|使用)\s*(?:任何)?(?:其他|额外|别的)(?:教材|资料|数据|材料|来源)"
 )
 _NO_TEXTBOOK_SUPPLEMENT = re.compile(
-    rf"{_SOURCE_DENIAL}(?:补(?:充|用|查)?|引(?:入|用))\s*(?:随包|本地|其他|额外|外部)?\s*(?:教材|课本|知识库|参考资料)"
+    rf"{_SOURCE_DENIAL}(?:补(?:充|用|查)?|引(?:入|用)?)\s*"
+    r"(?:任何|随包|本地|其他|额外|外部|的|\s)*(?:教材|课本|知识库|参考资料)"
 )
+_RECORD_CITATION_PREFIX = re.compile(r"(?:工单|记录|样例|回显|现场)(?:的)?(?:判断|结论|分析|段(?:落)?)?(?:里|内|中)?\s*$")
 _REQUEST_KNOWLEDGE = re.compile(
     r"(?:查(?:找|阅|询|看)?|检索|搜索|参考|依据|根据|对照)\s*(?:(?:一下|本地|随包|内置|所附|对应的|相关的|这本|这份|的)\s*)*"
     r"(?:教材|课本|知识库|参考资料|文档)"
@@ -205,11 +218,17 @@ def _device_read_denied(text: str) -> bool:
 def _scope_instruction_text(text: str) -> str:
     text = re.sub(r"```[\s\S]*?(?:```|\Z)", "", text)
     # Keep a quote as a possible argument of “只凭…”, but hide its contents.
-    return _QUOTED_MATERIAL.sub(lambda match: ' ' if match.group().lstrip().startswith('>') else '「」', text)
+    text = _QUOTED_MATERIAL.sub(lambda match: ' ' if match.group().lstrip().startswith('>') else '「」', text)
+    return _REPORTED_INSTRUCTION.sub(' ', text)
+
+
+def _scope_match(pattern: re.Pattern, text: str) -> re.Match | None:
+    return next((match for match in pattern.finditer(text)
+                 if not re.search(_NON_RESTRICTION, text[max(0, match.start() - 12):match.start()])), None)
 
 
 def _limits_provided_material(text: str) -> bool:
-    if _ONLY_PROVIDED.search(text):
+    if _scope_match(_ONLY_PROVIDED, text) or _scope_match(_TREAT_AS_ONLY_EVIDENCE, text):
         return True
     # A declarative scope must be a complete instruction. Do not interpret
     # a question about exclusivity or reported speech as the request's scope.
@@ -242,12 +261,17 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
     text = scope_parts[-1]
     provided = _limits_provided_material(text) or attachment_only(text)
     knowledge = None
+    citation_denied = False
     for clause in re.split(r"[。；;！!？?，,\n]", text):
-        if (_NO_KNOWLEDGE_LOOKUP.search(clause) or _NO_OTHER_MATERIAL.search(clause)
-                or _NO_TEXTBOOK_SUPPLEMENT.search(clause)):
+        if denial := _scope_match(_NO_TEXTBOOK_SUPPLEMENT, clause):
+            citation_denied = citation_denied or not _RECORD_CITATION_PREFIX.search(clause[:denial.start()])
+            knowledge = False
+        elif _scope_match(_NO_KNOWLEDGE_LOOKUP, clause) or _scope_match(_NO_OTHER_MATERIAL, clause):
             knowledge = False
         elif _REQUEST_KNOWLEDGE.search(clause) or _BOOK_QUESTION.search(clause) or _PARALLEL_SOURCE_REQUEST.search(clause):
             knowledge = True
+    if citation_denied:
+        knowledge = False
     deny_read = _device_read_denied(text)
     if not deny_read and len(scope_parts) == 1 and _FOLLOW_UP_SCOPE.search(text) and not _FRESH_READ_REQUEST.search(text):
         for prior in reversed((history or [])[-12:]):
@@ -278,7 +302,7 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
     provided = provided or bool(previous_material)
     if provided and not previous_material and saved_record_only(message or ""):
         return EvidenceScope(False, False, False, saved_record_only=True)
-    textbook_requested = bool(_TEXTBOOK_ONLY.search(text))
+    textbook_requested = bool(_scope_match(_TEXTBOOK_ONLY, text)) and not citation_denied
     mixed = bool(_MIXED_TEXTBOOK_AND_RECORD.search(text) or _PARALLEL_SOURCE_REQUEST.search(text))
     if (mixed and knowledge is True and not _SET_RECORD_ASIDE.search(text)
             and (previous_material or _FRESH_MATERIAL.search(text)) and not explicit_device_read(text)):
