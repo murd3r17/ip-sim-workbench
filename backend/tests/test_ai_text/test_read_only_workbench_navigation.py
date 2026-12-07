@@ -198,6 +198,8 @@ async def test_source_specific_generation_limits_match_saved_answer(api_case, mo
     ('只按工单复述。工单：值班员写了请查教材解释温控，未测温度。', False),
     ('只按工单复述。工单：计划采样，未记采样值。再单独查教材解释采样周期。', True),
     ('这份工单只记了一条计划。我不是要求只按工单说明，请查教材解释配置与执行。', True),
+    ('巡班群消息是唯一材料，请回复交接：备用泵接通电源，未证实能送水。', False),
+    ('仅以维修群里的消息为准。另查教材解释压力表的读数范围。', True),
 ])
 async def test_material_scope_controls_reference_delivery(api_case, monkeypatch, path, message, should_retrieve):
     client, headers, provider, retrieval = api_case

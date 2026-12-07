@@ -58,7 +58,7 @@ GENERAL_METHOD = re.compile(r"一般|通常|通用|基本流程|什么顺序|哪
 LIVE = re.compile(r"这些数字|这个告警|这台|这条链路|当前.*(状态|设备|告警|任务)|查看|查询|核对|" + DEVICE_LABEL_PATTERN, re.I)
 EXPLICIT_KNOWLEDGE = re.compile(r"教材|知识库|原理|概念|机制|区别|参考资料|文档依据", re.I)
 LAB = re.compile(r"下一步|这一步|本实验|这个实验|实训|步骤|做完|验证结果", re.I)
-SKILL_VERSION = "v7-d1.25"
+SKILL_VERSION = "v7-d1.26"
 CONTEXT_REQUIREMENTS = {
     "page_help": ["authenticated_role", "route_catalog"],
     "knowledge_answer": ["retrieval_sources"],
@@ -97,6 +97,7 @@ _SUPPLIED_SOURCE = (
     r"(?:(?:以下|下面|下列|以上|上述|前述|所给|给定|我(?:刚才|刚|所)?(?:给(?:出)?|提供|写|贴(?:出)?|发(?:来|出)?|提交)|"
     r"我(?:的|这条|下面|上面|刚才)|本(?:条|份|张|段)|(?:这|那)(?:条|份|张|段)|这些|该|粘贴|贴出)的?\s*)*"
     r"(?:(?:交接|交班|值班|巡检|演练|现场)的?)?(?:(?:实验)?(?:样例|样本)|拓扑文字|文字拓扑|观察记录|工作记录|便笺|便签|纸条|留言|"
+    r"(?:群聊|群|会话|聊天)(?:里|中)?的?(?:消息|记录|截图)|"
     + _LOCAL_RECORD + r")"
 )
 _NON_RESTRICTION = r"(?:并不是|并非|不是|不要|不用|不必|无需|不需要|没必要|不要求|别)\s*(?:说|要求|指)?\s*$"
@@ -113,8 +114,16 @@ _CITE_FROM_RECORD = re.compile(
     rf"(?=\s*(?:来|用于|[，。；：！,;:!?？]|$))"
 )
 _HISTORICAL_SOURCE = r"(?:(?:原(?:始|先|来)?|旧|历史|先前|此前|刚才|上次|上一轮|当时)的?\s*)?" + _SUPPLIED_SOURCE
+_NAMED_WRITTEN_SOURCE = (
+    r"(?:[^，。；：！？,;:!?\n]{1,16}?(?:的|群(?:里|中)?|发来的|提供的))?"
+    + _HISTORICAL_SOURCE
+)
 _SCOPE_ROUND = r"(?:(?:本轮|本题|本次|这轮|这次|此次)的?\s*)?"
 _SCOPE_EVIDENCE = r"(?:结论|判断|分析|复盘)?(?:依据|证据|来源)"
+_SOLE_RECORD_FOR_REPLY = re.compile(
+    rf"(?P<directive>(?:只|仅)(?:能|可|须|需)?\s*以\s*{_NAMED_WRITTEN_SOURCE}\s*(?:为准|作准))"
+    rf"|^\s*{_NAMED_WRITTEN_SOURCE}\s*(?:为|是)\s*{_SCOPE_ROUND}(?:唯一|全部)(?:的)?(?:材料|{_SCOPE_EVIDENCE})"
+)
 _TREAT_AS_ONLY_EVIDENCE = re.compile(
     rf"(?:只|仅)(?:能|可|允许)?\s*(?:拿|把|将|用)\s*{_HISTORICAL_SOURCE}\s*"
     rf"(?:当作|当成|作为|用作|当)\s*{_SCOPE_ROUND}(?:唯一(?:的)?)?{_SCOPE_EVIDENCE}"
@@ -155,7 +164,7 @@ _REPORTED_INSTRUCTION = re.compile(
 )
 _RECORD_NARRATION = re.compile(
     r"^(?:(?:工单|记录|回显|日志|值班员|操作员)(?:里|上|中)?\s*[：:]\s*)*"
-    r"(?:工单|记录|回显|日志|值班员|操作员)(?:里|上|中)?\s*"
+    r"(?:工单|记录|回显(?:记录)?|日志|值班员|操作员)(?:里|上|中)?\s*"
     r"(?:只)?(?:写了|写着|写的是|写道|说|提到|记了|注明|记录了|记载)(?:\s*[：:]\s*)?"
 )
 _SCOPE_SENTENCE = re.compile(r"([^。；;！!？?\n]*)(?:([。；;！!？?\n])|$)")
@@ -311,8 +320,14 @@ def _limits_provided_material(text: str) -> bool:
         return True
     for sentence, stop in _SCOPE_SENTENCE.findall(text):
         sentence = sentence.strip()
+        if _MATERIAL_LABEL.match(sentence) or _RECORD_NARRATION.match(sentence):
+            continue
         declaration, *delivery = re.split(r'[，,]', sentence, maxsplit=1)
         authored_declaration = stop not in {'？', '?'} or bool(delivery and _DELIVERY_TASK.match(delivery[0]))
+        record_limit = _scope_match(_SOLE_RECORD_FOR_REPLY, declaration)
+        if (authored_declaration and record_limit and record_limit.end() == len(declaration.rstrip())
+                and (record_limit['directive'] or _DELIVERY_TASK.search(text))):
+            return True
         points_to_supplied_content = bool(
             _DECLARED_CONTENT.search(declaration) and (
                 '就' in declaration and '是' in declaration or _SOURCE_LIMIT.search(declaration)
@@ -710,6 +725,34 @@ def concept_only_question(text: str) -> bool:
     ))
 
 
+def _study_record_question(text: str, route: str | None, history: list | None) -> bool:
+    """Interpret a cited exercise's observations, not identically named live devices.
+
+    Bare device names are insufficient to override an authored record. Without
+    an explicit book/exercise reference, only the knowledge page supplies study
+    context, and both a past-case reference and a retrospective question remain
+    necessary. Current reads and personally collected evidence keep precedence.
+    """
+    from .question_intent import explicit_device_read, new_device_read_scope
+
+    text = _scope_instruction_text(text)
+    if explicit_device_read(text) or new_device_read_scope(text):
+        return False
+    if re.search(r'现场|生产|真机|实机|工单|巡检|值班|刚采|刚读|本次观察|服务端|'
+                 r'(?:我|我们)(?:自己|刚|刚才|正在|今天|昨天|上次|这次|这边)|'
+                 r'(?:我的|我们的)(?:设备|路由器|交换机|实验|采集|回显)', text):
+        return False
+    interpreting = re.search(r'怎么|怎样|如何|哪(?:台|个|组|些)|是否|是不是|对应|代表|'
+                             r'能不能|能否|分别|分清|比较|对照|同一时刻', text)
+    if not interpreting:
+        return False
+    if re.search(r'书上|书中|书里|(?:这|那)本|教材|课本|课件|(?:这|那)(?:一)?页|'
+                 r'(?:练习|例题)(?:里|中)', text):
+        return True
+    return bool(not history and route == '/knowledge' and re.search(r'(?:这|那)(?:组|次|个实验|个练习)', text)
+                and re.search(r'开始|起初|原先|后来|之前|以前|前面|两次|步骤|阶段', text))
+
+
 def select_skill(
     message: str,
     *,
@@ -797,6 +840,9 @@ def select_skill(
         key, reason = "page_help", "dashboard_summary_explanation"
     elif PAGE.search(navigation_text) and not _separate_knowledge_question(navigation_text):
         key, reason = "page_help", "page_question"
+    elif (not page_data_trusted and not saved_observation and not lab_steps
+          and _study_record_question(intent_text, route, history)):
+        key, reason = 'knowledge_answer', 'authored_record_interpretation'
     elif LIVE.search(live_text) or new_device_read_scope(text):
         key, reason = "live_evidence", "explicit_live_question"
     elif KNOW.search(text):

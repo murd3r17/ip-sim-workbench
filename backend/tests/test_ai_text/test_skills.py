@@ -301,6 +301,29 @@ def test_record_carrier_and_scope_predicate_together_control_textbook_lookup(que
         assert not scope.allow_device_reads and not skill.tools
 
 
+@pytest.mark.parametrize('question,provided,lookup', [
+    ('请只以值班群里的消息为准，给接班人回复：电柜已通电，尚未复测。', True, False),
+    ('供货群消息为唯一材料，请写回复：检测数据尚未齐全。', True, False),
+    ('仅以早班的交接记录为准。回复时能写已复测吗？', True, False),
+    ('只以设备维护群里的消息为准。未读接口状态。另查教材解释采样间隔。', True, True),
+    ('可以只以群消息为准吗？请查教材对照。', False, True),
+    ('不必只以群里的消息为准，请查教材。', False, True),
+    ('回显记录写了只以群消息为准。请查教材。', False, True),
+    ('工单：只以群消息为准。请查教材。', False, True),
+    ('值班群消息和现场采样需要对照，为什么路由优先级不同？', False, True),
+    ('只以收到的报文为准时，如何判断是哪种协议？', False, True),
+])
+def test_written_record_as_sole_reference_needs_an_authored_limit(question, provided, lookup):
+    from modules.ai_text.skills import request_evidence_scope
+
+    scope = request_evidence_scope(question)
+    skill = select_skill(question, evidence_scope=scope, route='/dashboard')
+    assert scope.provided_only is provided
+    assert skill.needs_knowledge is lookup
+    if provided:
+        assert not skill.tools
+
+
 @pytest.mark.parametrize('text', [
     '运维手记：空调只在手动模式启动过。复盘结论仅能采用上述记录，可以说自动切换成功吗？',
     '请只按这张样例判断。维护前网关可达，维护结束未重试。是否足以写业务已经恢复？',
