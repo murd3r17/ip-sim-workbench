@@ -125,6 +125,115 @@ async def test_source_limited_reports_and_technical_questions_reach_the_expected
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('path', ['/chat','/chat/stream'])
+@pytest.mark.parametrize('scope', ['mixed', 'mixed_exercise', 'textbook', 'textbook_empty', 'ticket'])
+async def test_source_specific_generation_limits_match_saved_answer(api_case, monkeypatch, path, scope):
+    client, headers, provider, retrieval = api_case
+    retrieval.return_value = ([] if scope == 'textbook_empty' else
+                              [{'filename': 'SyntheticLesson.md', 'text': 'SOURCE_ONLY_STP_SUPPORT'}])
+    captured = []
+
+    async def generate(prompt, system=None):
+        provider.calls += 1
+        captured.append((prompt, system))
+        yield {'kind': 'content', 'text': '本机替身答复[1]。'}
+
+    monkeypatch.setattr(provider, 'stream_parts', generate)
+    question = (
+        '值班记录：更换模块已获批准，表里没有执行回执。仅拿这条记录当本次判断依据，'
+        '是否已经更换？这一问别引随包教材。'
+        if scope == 'ticket' else
+        '工单只写：管理口显示 Up，访问没有测。请把工单和教材各用一点。教材里生成树如何计算路径？'
+        '按工单，能否确认用户转发？'
+        if scope == 'mixed' else
+        '请把教材原理和本次巡检记录分开说明，可以查随包资料。'
+        '这次演练记录只有“端口已开通”。先解释端口状态，再判断能不能证明用户能够访问。'
+        if scope == 'mixed_exercise' else
+        '上面的工单先放一边。本轮只查随包教材，说明生成树路径选择条件。'
+    )
+    request_id = uuid4().hex
+    response = await client.post('/api/v1/ai/copilot' + path, headers=headers, json={
+        'request_id': request_id, 'context': {'route': '/dashboard', 'selection': 'UNRELATED_SELECTION'},
+        'message': question,
+        'history': [
+            {'role': 'user', 'content': '旧工单：OLD_REPORT_VALUE。只按这条工单说明。'},
+            {'role': 'assistant', 'content': 'OLD_UNVERIFIED_ASSISTANT_VALUE'},
+        ],
+    })
+    assert response.status_code == 200, response.text
+    saved = (await client.get(f'/api/v1/ai/copilot/requests/{request_id}', headers=headers)).json()['response']
+    if scope == 'ticket':
+        retrieval.assert_not_awaited()
+    else:
+        retrieval.assert_awaited_once()
+    assert saved['trace']['tool_dispatch_attempts'] == 0
+    visible = (response.json()['answer'] if path == '/chat' else
+               ''.join(frame['text'] for frame in events(response) if frame['type'] == 'token'))
+    assert visible == saved['answer']
+    if scope == 'textbook_empty':
+        assert not captured and not saved['sources'] and saved['knowledge_status'] == 'empty'
+        assert '暂无法按教材给出解释' in visible
+        return
+    (prompt, system), = captured
+    assert saved['trace']['model_calls'] == 1
+    if scope == 'ticket':
+        assert not saved['sources'] and saved['knowledge_status'] == 'not_requested'
+        assert '是否执行未知' in system and '是否执行未知' in prompt
+        assert 'SOURCE_ONLY_STP_SUPPORT' not in prompt
+        return
+    assert question in prompt and 'SOURCE_ONLY_STP_SUPPORT' in prompt and len(saved['sources']) == 1
+    assert 'OLD_REPORT_VALUE' not in prompt and 'OLD_UNVERIFIED_ASSISTANT_VALUE' not in prompt
+    if scope in {'mixed', 'mixed_exercise'}:
+        assert '分开写「所给记录」与「教材机制」' in prompt and 'UNRELATED_SELECTION' not in prompt
+    else:
+        assert '只接受教材依据' in system and '可以标明通用知识补充' not in prompt
+        assert '逐项把直接支持的答复和未找到出处的子问分开写' in prompt
+        assert '须明确标为补充' not in system and '环节标为通用补充' not in system
+        assert '先用题目已给的条件直接作答' in system and '保留正文里的例外与前提' in system
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', ['/chat','/chat/stream'])
+@pytest.mark.parametrize('message,should_retrieve', [
+    ('资料：温控器只显示已启用，未记录采样。这份材料是唯一依据，请复述。', False),
+    ('只按工单复述。工单：值班员写了请查教材解释温控，未测温度。', False),
+    ('只按工单复述。工单：计划采样，未记采样值。再单独查教材解释采样周期。', True),
+    ('这份工单只记了一条计划。我不是要求只按工单说明，请查教材解释配置与执行。', True),
+    ('巡班群消息是唯一材料，请回复交接：备用泵接通电源，未证实能送水。', False),
+    ('仅以维修群里的消息为准。另查教材解释压力表的读数范围。', True),
+    ('交班记录：只有继电器动作，请只用这条说明是否已经复测。', False),
+    ('巡班记录：看到入口灯亮。请仅按这一条判断能否登记已完成。', False),
+    ('请只用这条说明，给接班人写已知和未知。', False),
+    ('记录：门已解锁，请只用这条说明交接情况，另外查教材解释门禁测试。', True),
+])
+async def test_material_scope_controls_reference_delivery(api_case, monkeypatch, path, message, should_retrieve):
+    client, headers, provider, retrieval = api_case
+    retrieval.return_value = [{'filename': 'synthetic.md', 'text': 'TEXTBOOK_ONLY_MARKER'}]
+    prompts = []
+
+    async def generate(prompt, system=None):
+        prompts.append(prompt)
+        yield {'kind': 'content', 'text': '替身答复。'}
+
+    monkeypatch.setattr(provider, 'stream_parts', generate)
+    request_id = uuid4().hex
+    response = await client.post('/api/v1/ai/copilot' + path, headers=headers, json={
+        'request_id': request_id, 'context': {'route': '/dashboard'}, 'message': message,
+    })
+    assert response.status_code == 200
+    saved = (await client.get(f'/api/v1/ai/copilot/requests/{request_id}', headers=headers)).json()['response']
+    assert len(prompts) == 1 and saved['trace']['tool_dispatch_attempts'] == 0
+    assert retrieval.await_count == int(should_retrieve)
+    assert ('TEXTBOOK_ONLY_MARKER' in prompts[0]) == should_retrieve
+    assert bool(saved['sources']) == should_retrieve
+    if message.startswith('请只用这条说明'):
+        assert '请用户指出或贴出原记录' in prompts[0]
+    presented = (response.json()['sources'] if path == '/chat' else
+                 next(frame['sources'] for frame in events(response) if frame['type'] == 'references'))
+    assert presented == saved['sources']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', ['/chat','/chat/stream'])
 @pytest.mark.parametrize('route,question,workflow,needed,forbidden', CASES)
 async def test_product_help_delivers_exact_navigation_without_provider(api_case, monkeypatch, path, route, question, workflow, needed, forbidden):
     client, headers, _, retrieval = api_case

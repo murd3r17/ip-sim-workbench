@@ -16,6 +16,13 @@ def test_partial_source_indices_exclude_code_and_preserve_review_marker_numbers(
     assert cited == [{'page': 102, 'reference_index': 2}]
 
 
+def test_partial_deepseek_citation_labels_keep_the_same_source_as_the_reader():
+    sources = [{'page': 101}, {'page': 102}, {'page': 103}]
+    status, cited = answer_references(sources, '[citation:2] [citation:2] [citation:9] `[citation:3]`', 'failed')
+    assert status == 'partial'
+    assert cited == [{'page': 102, 'reference_index': 2}]
+
+
 @pytest.mark.asyncio
 async def test_citation_reads_exact_owned_excerpt_and_checks_current_access(client, test_session_factory, monkeypatch):
     class Provider:

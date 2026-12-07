@@ -569,7 +569,7 @@ class KnowledgeService:
 
     async def _search_edition(self, edition, query, workspace, limit, short, explicit_vector):
         from .edition import literal_excerpt
-        from .local_provider import vlan_mapping_excerpt
+        from .local_provider import _explanation_query, _ordinary_edition_question, vlan_mapping_excerpt
         from .query_focus import compact_text, focused_queries, multiple_passage_facets, separate_pdf_pages, vlan_mapping_query
         from .reader import DocumentReadError
 
@@ -585,6 +585,11 @@ class KnowledgeService:
             return titles
         if pages and (pages[0] < 1 or pages[1] < pages[0]):
             return []
+
+        # A uniquely named exercise is an evidence boundary: another lab's
+        # identically named device cannot supply this lab's observations.
+        if document_ids is None and not (pages or phrases):
+            document_ids = edition.named_experiment_scope(query)
 
         keyword = edition.keyword_index
         available, candidates = await keyword.search_pages(terms, max(limit * 5, 16), document_ids=document_ids,
@@ -612,7 +617,12 @@ class KnowledgeService:
         if len(results) < limit and not (short or phrases or pages or document_ids is not None):
             focuses = focused_queries(query)
             if focuses:
-                add(await self._focused_originals(edition, workspace, focuses, limit))
+                # Expanded facets may miss one part or overmatch incidental
+                # narrative. Keep room for the original natural question.
+                focused_limit = (max(len(focuses), limit // 2)
+                                 if _ordinary_edition_question(query) and _explanation_query(query) else limit)
+                add(await self._focused_originals(edition, workspace, focuses, focused_limit,
+                                                 natural=focused_limit != limit))
             if len(results) < limit:
                 add(await self._reviewed_learning_hits(query, workspace, edition))
             if len(results) < limit:
@@ -662,7 +672,7 @@ class KnowledgeService:
             raise unavailable
         return results
 
-    async def _focused_originals(self, edition, workspace, focuses, limit):
+    async def _focused_originals(self, edition, workspace, focuses, limit, *, natural=False):
         from .local_provider import _query_tokens
         from .query_focus import subject_pattern
 
@@ -670,6 +680,10 @@ class KnowledgeService:
             _, hits = await edition.keyword_index.search_pages(focus.query, max(12, limit * 2))
             subject = subject_pattern(focus.subject) if focus.subject else None
             terms = set(_query_tokens(focus.facet))
+            # A user's explicit field name remains a useful facet even when
+            # the splitter retained surrounding conversational words.
+            fields = {term for term in terms if re.fullmatch(r"[a-z][a-z0-9]*[_-][a-z][a-z0-9_-]*", term)} if natural else set()
+            field_forms = [{field} | edition.keyword_index._identifier_variants([field]) for field in fields]
             ranked = []
             for hit in hits:
                 body = hit.get("text") or ""
@@ -677,6 +691,9 @@ class KnowledgeService:
                     continue
                 overlap = len(terms.intersection(_query_tokens(body)))
                 exact = focus.facet.casefold() in body.casefold()
+                if field_forms:
+                    tokens = set(_query_tokens(body))
+                    exact = exact or all(bool(forms & tokens) for forms in field_forms)
                 if not exact and (subject is None or overlap < max(1, (len(terms) + 1) // 2)):
                     continue
                 ranked.append((exact, overlap, hit))

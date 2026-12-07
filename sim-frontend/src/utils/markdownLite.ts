@@ -1,6 +1,6 @@
 /** Minimal Markdown → safe HTML for Copilot bubbles (no external deps). */
 
-const SOURCE_REFERENCE = /\[(?:n[=:]?[ \t]*|来源[ \t]*[:：]?[ \t]*)?(\d{1,6})([ \t]{0,2}审校(?:说明|补充)?[ \t]{0,2})?\]/gi
+const SOURCE_REFERENCE = /\[(?:n[=:]?[ \t]*|citation:[ \t]*|来源[ \t]*[:：]?[ \t]*)?(\d{1,6})([ \t]{0,2}审校(?:说明|补充)?[ \t]{0,2})?\]/gi
 type AvailableReferences = number | ReadonlySet<number>
 
 export function referencedSourceIndices(text: string): Set<number> {

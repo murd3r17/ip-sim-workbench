@@ -53,6 +53,8 @@ async def test_reviewed_source_finalizes_without_showing_or_storing_preliminary_
     assert 'UNREVIEWED_ALWAYS_TAKES_OVER' not in tokens
     assert '不保证接管' in tokens and len(provider.prompts) == 2
     assert 'PRIVATE_DRAFT_REASONING' not in repr(events) + provider.prompts[-1][0]
+    assert all('首句、分点及示例是否都保留同一对象、方向与条件' in prompt
+               for prompt, _ in provider.prompts)
     assert events[-1]['trace']['model_calls'] == 2
     assert events[-1]['trace']['knowledge_review']['applied'] is True
     assert [c['kind'] for c in events[-1]['trace']['contexts']] == ['knowledge_draft', 'knowledge_finalization']

@@ -28,6 +28,26 @@ def test_actual_workbench_control_question_keeps_page_help(question):
 
 
 @pytest.mark.parametrize('question', [
+    '接入口上学到的 MAC 地址属于哪个广播域？',
+    '入口流量和出口流量分别指哪个方向？',
+])
+def test_network_ingress_is_not_a_navigation_request(question):
+    choice = select_skill(question)
+    assert choice.needs_knowledge and choice.id == 'knowledge_answer'
+
+
+@pytest.mark.parametrize(('question', 'expected'), [
+    ('我在模拟环境做实验。入方向有流量能证明另一端也收到了吗？', False),
+    ('这个仿真实验怎么判断两端采用的封装是否一致？', False),
+    ('工作台的设备接入模式怎么确认？', True),
+    ('怎么判断我用的是模拟还是真机？', True),
+])
+def test_runtime_explanation_only_answers_a_question_about_the_connection_mode(question, expected):
+    from modules.ai_text.question_intent import runtime_mode_question
+    assert runtime_mode_question(question, '/dashboard') is expected
+
+
+@pytest.mark.parametrize('question', [
  '监控页“刷新”与“采集”有什么区别？我只点刷新，能说刚探测过设备了吗？',
  '实训里已经有复盘报告。“查看复盘”和“重新生成复盘报告”会不会都再调用一次模型？如果只是回看应该点哪个？',
  '我打开了模拟下发开关，所以WebSSH里输入shutdown就成了只读、不改设备的操作，对吗？请解释范围，不给我配置草稿。',

@@ -32,6 +32,7 @@ _READING_UI_OBJECT = re.compile(r"原(?:教材)?页|教材正文|教材原图|�
     r"原回答|操作日志|原图|实训详情|实验详情|继续实训|巡检报告|配置差异|核对回读|审批详情|"
     r"正文读完|阅读定位|版本记录|已保存的报告|已保存巡检|片段回到书页")
 _FOLLOWUP = re.compile(r"^(?:请|再|那|同样|继续|接着|刚才|还有|具体|进一步|这个|这种|其中|它|前面|上面)|"
+    r"(?:接着|继续)(?:上次|上一轮|前面|刚才)|"
     r"(?:还是|仍然)(?:那|这|原)|(?:换|切).{0,20}(?:页|窗口|面板).{0,20}(?:那|继续|还是|刚才|同样)")
 _DEICTIC = re.compile(r"它|这种|这个|那条|那项|这一项|它的|两者|刚才|上一个|前面|原来|仍然|同样|其中|继续")
 _INTENT_RESET = re.compile(r"换(?:个|一)(?:题|话题|协议)|另一个问题|另问|新问题|不聊.{0,8}(?:了|改问)|改问|"
@@ -268,7 +269,7 @@ def explicit_device_read(text: str) -> bool:
 
 def new_device_read_scope(message: str) -> str:
     """Only the action clauses of the current user's request can authorize targets."""
-    text = re.sub(r'[「『“].*?[」』”]|`[^`]*`|[（(][^）)]*[）)]', '', plain_question(message))
+    text = re.sub(r'「」|[（(][^）)]*[）)]', '', skills._scope_instruction_text(message or '')).strip()
     if not text or explicit_study(text) or skills._device_read_denied(text) or _READ_DENIAL.search(text):
         return ''
     if (skills.explicit_status_question(text)
@@ -334,7 +335,19 @@ def previous_citation_status_question(text: str) -> bool:
 def runtime_mode_question(text: str, route: str | None) -> bool:
     workbench = (route in {None, '/', '/dashboard', '/webssh', '/training'} or (route or '').startswith('/webssh/')
                  or bool(re.search(r'工作台|首页|终端横幅', text)))
-    return bool(workbench and _RUNTIME_MODE.search(text) and _RUNTIME_MODE_CHECK.search(text) and not explicit_study(text))
+    if not workbench or explicit_study(text):
+        return False
+    # The mode and the question about it must share a subject. An experiment
+    # mentioned in the introduction does not qualify a later protocol question.
+    for sentence in re.split(r'[。；;！？!?\n]', skills._scope_instruction_text(text)):
+        if not (_RUNTIME_MODE.search(sentence) and _RUNTIME_MODE_CHECK.search(sentence)):
+            continue
+        if (_EXPLICIT_UI_CONTEXT.search(sentence) or '首页' in sentence
+                or re.search(r'接入(?:方式|模式)|终端(?:模式|横幅)|'
+                             r'(?:模拟|仿真|演练|真机).{0,10}(?:还是|或是|与|和|切换|辨别|区分)|'
+                             r'(?:真实|正式|真机)(?:环境|连接|核验|验收)|是(?:否|不是)模拟|用的是哪种', sentence)):
+            return True
+    return False
 
 
 def config_change_log_question(text: str, route: str | None, selected_kind: str | None = None) -> bool:
@@ -461,7 +474,7 @@ def study_followup(text: str, history: list | None) -> tuple[str, frozenset[str]
             break
         if subjects:
             if len(subjects) == 1 and (explicit_study(old) or skills.concept_only_question(old)
-                                      or re.search(r"教材|课本|协议原理", old)):
+                                      or re.search(r"教材|课本|协议原理|(?:在|用)(?:模拟器|仿真器)(?:里|上|中)?(?:做|练|学|看|抓)", old)):
                 return old, subjects
             break
         if not (_FOLLOWUP.search(old) and _DEICTIC.search(old)):

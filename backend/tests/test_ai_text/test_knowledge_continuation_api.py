@@ -8,6 +8,8 @@ import pytest
 
 from core.security import decode_access_token
 from modules.ai_text import router
+from modules.ai_text.knowledge_continuation import refers_to_previous_source, wants_same_source
+from modules.ai_text.skills import knowledge_retrieval_query, request_evidence_scope
 from modules.ai_text.models import CopilotConversation, CopilotRequest
 from modules.ai_text.request_store import digest
 from modules.ai_text.schemas import CopilotChatRequest
@@ -17,6 +19,54 @@ from tests.test_copilot_session_idor import _make_user, auth_header
 
 FOLLOWUP = '切到工作台了。继续刚才那条教材引用，同一个要点再解释一下，带上本轮出处。'
 SENTINEL = 'CLIENT_AND_OLD_ANSWER_NOT_EVIDENCE'
+
+
+@pytest.mark.parametrize('message,expected', [
+    ('接着刚才讲，条件变了以后会发生什么？', False),
+    ('继续上一轮的排障思路，答案请注明出处。', False),
+    ('接着刚才那张图，解释第二条链路。', True),
+    ('上次回答里引用的那本教材是怎么说明的？', True),
+    ('继续只用上一页，解释其中的限制。', True),
+])
+def test_discussion_continuation_requires_explicit_material_to_reopen(message, expected):
+    assert refers_to_previous_source(message) is expected
+
+
+@pytest.mark.parametrize('suffix,expected', [
+    ('不要用另一本代替。', True),
+    ('我想另一本。', False),
+])
+def test_source_change_respects_negation(suffix, expected):
+    data = CopilotChatRequest(message='继续用刚才的教材，' + suffix, context={'route': '/dashboard'})
+    assert wants_same_source(data) is expected
+
+
+@pytest.mark.parametrize('question,only_supplied', [
+    ('只凭我写下的交接文字判断。', True),
+    ('只根据我提供的线索查教材原文。', False),
+    ('不需要只用我提供的备注内容。', False),
+])
+def test_delivered_text_and_requested_lookup_are_distinct(question, only_supplied):
+    assert request_evidence_scope(question).provided_only is only_supplied
+
+
+def test_simulated_protocol_carries_into_unnamed_followup_only():
+    history = [{'role': 'user', 'content': '我用模拟器练 OSPF，邻居会经过好几个状态。'}]
+    followup = '如果没收到消息会怎样？接着刚才讲一下。'
+    assert knowledge_retrieval_query(followup, history) == 'OSPF ' + followup
+    fresh = '换个题，解释 BGP 的邻居关系。'
+    assert knowledge_retrieval_query(fresh, history) == fresh
+
+
+def test_unnamed_simulation_search_uses_last_user_setup_and_ignores_assistant_claims():
+    history = [{'role': 'user', 'content': '课堂练习中配置了两条代价相同的路径。'},
+               {'role': 'assistant', 'content': 'UNVERIFIED_EXAMPLE'}]
+    followup = '还是按上次的场景讲，为什么一次连接没走到另一侧？'
+    assert knowledge_retrieval_query(followup, history) == f"{followup} {history[0]['content']}"
+    changed = '接着上次的话题，但换个题，解释新场景。'
+    assert knowledge_retrieval_query(changed, history) == changed
+    limited = [{'role': 'user', 'content': '只根据我贴的记录：模拟器已掉线。'}]
+    assert knowledge_retrieval_query(followup, limited) == followup
 
 
 class MiniEdition:

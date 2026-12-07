@@ -104,3 +104,14 @@ test('real model equals citations share numbering between the answer and source 
   assert.match(html, /<code class="md-inline">array\[n=7\]<\/code>/)
   assert.deepEqual([...referencedSourceIndices(text)], [1, 0, 8])
 })
+
+test('DeepSeek citation labels open the archived source and respect gaps in history', () => {
+  const text = '见[citation:2]和[citation:4]。缺失[citation:1]。`[citation:3]`'
+  const html = renderMarkdown(text, new Set([1, 3]))
+  assert.deepEqual([...referencedSourceIndices(text)], [1, 3, 0])
+  assert.match(html, /data-source-index="1"[^>]*>\[2\]<\/button>/)
+  assert.match(html, /data-source-index="3"[^>]*>\[4\]<\/button>/)
+  assert.match(html, /1 · 无对应来源/)
+  assert.match(html, /<code class="md-inline">\[citation:3\]<\/code>/)
+  assert.ok(!renderMarkdown(text).includes('data-source-index'))
+})

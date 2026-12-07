@@ -108,3 +108,61 @@ def test_display_budget_window_retains_complete_table_after_long_block():
     text = f"{first}\n\n{table}\n"
     result = _ranked_window(text, {"校准": 5.0, "周期": 3.0})
     assert result == table and result in text
+
+
+@pytest.mark.asyncio
+async def test_plain_question_prefers_a_field_definition_to_incidental_experiment_words(tmp_path):
+    index = _frozen_index(tmp_path, {
+        "meaning": ("QSTAR 工作机制", "### PDF 第 7 页\n\n#### QSTAR 队列复位\n\n"
+                    "复位会清空尚未投递的元素；复位后需要重新建立游标。"),
+        "lab": ("QSTAR 实验任务", "### PDF 第 8 页\n\n"
+                "我看到任务 45 已确认。为什么这个样本现在没有收到？\n\n"
+                "```text\nQSTAR sample 45 reset queue\nQSTAR sample 45 reset queue\n```"),
+        "other": ("PXNET 工作机制", "### PDF 第 9 页\n\n"
+                  "我看到两个任务在一边。现在已经确认为什么没有收到。"),
+    })
+    _, hits = await index.search_pages("我看到 QSTAR 队列复位在样本 45 发生，现在没有收到，为什么？", 3)
+    assert hits[0]["page"] == 7
+    assert "复位会清空尚未投递的元素；复位后需要重新建立游标。" in hits[0]["text"]
+    # Explicit scope remains authoritative even if a different page would
+    # answer the conceptual question more directly.
+    _, scoped = await index.search_pages("QSTAR 队列复位为什么没有收到？", 3, pages=(8, 8))
+    assert {hit["page"] for hit in scoped} == {8}
+
+
+def test_question_instructions_do_not_become_topics_or_erase_conditions():
+    from modules.knowledge.local_provider import _question_content
+
+    question = "上面那个现场记录先放一边，这次只查随包教材：ALTO 已取得地址，但默认出口没有记录，为什么？"
+    content = _question_content(question)
+    assert "现场记录" not in content and "随包教材" not in content
+    assert "ALTO 已取得地址" in content and "但默认出口没有记录" in content
+
+
+@pytest.mark.asyncio
+async def test_ordinary_field_spelling_can_recall_source_but_literal_lookup_stays_exact(tmp_path):
+    index = _frozen_index(tmp_path, {
+        "definition": ("QSTAR 参数", "### PDF 第 7 页\n\n**PulseLimit 参数。** 上限约束当前窗口的有效脉冲数量。"),
+        "transcript": ("QSTAR 现场", "### PDF 第 8 页\n\n```text\nPulse_Limit 27\n```"),
+    })
+    _, hits = await index.search_pages("Pulse_Limit 参数是什么意思？", 2)
+    assert any(hit["page"] == 7 and "有效脉冲数量" in hit["text"] for hit in hits)
+    _, exact = await index.search_pages("Pulse_Limit", 2, phrases=("Pulse_Limit",))
+    assert [hit["page"] for hit in exact] == [8]
+
+
+@pytest.mark.parametrize("query", [
+    "采集周期 45 毫秒，倍数 3，怎么算检测时间？",
+    "R4 和 R5 的读回分别代表什么？",
+    "display probe results 命令输出中哪一行是当前值？",
+])
+@pytest.mark.asyncio
+async def test_numeric_and_observation_queries_retain_original_order(tmp_path, query):
+    index = _frozen_index(tmp_path, {
+        "concept": ("探针说明", "### PDF 第 3 页\n\n检测时间由采集周期和倍数计算。"),
+        "values": ("实际读回", "### PDF 第 4 页\n\n```text\nR4 display probe results\n周期 45 毫秒 倍数 3\nR5 值 27\n```"),
+    })
+    index._ensure_index()
+    current = index._search_locked(query, 4, ready=True)
+    original = index._search_locked(query, 4, ready=True, natural_ranking=False)
+    assert current == original
