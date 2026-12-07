@@ -324,6 +324,27 @@ def test_written_record_as_sole_reference_needs_an_authored_limit(question, prov
         assert not skill.tools
 
 
+@pytest.mark.parametrize('question,provided,lookup', [
+    ('巡班记录：只看见电机转动，请只用这条说明送水状态。', True, False),
+    ('交接消息：只看见供电灯亮。请仅按这一条判断能否确认复测。', True, False),
+    ('请只用这条说明，给接班人写已知和未知。', True, False),
+    ('记录：门已解锁，请只用这条说明交接情况，另外查教材解释门禁测试。', True, True),
+    ('请只用这条路由说明下一跳怎么选。', False, True),
+    ('资料：我已记下时间。并非要求只用这条说明，请查教材。', False, True),
+    ('值班记录写道：“请只用这条说明”。我想查教材解释门禁测试。', False, True),
+])
+def test_explicit_material_backreference_honors_the_users_scope(question, provided, lookup):
+    from modules.ai_text.skills import request_evidence_scope
+
+    scope = request_evidence_scope(question)
+    assert scope.provided_only is provided
+    choice = select_skill(question, evidence_scope=scope, route='/dashboard')
+    assert choice.needs_knowledge is lookup
+    if provided:
+        assert not scope.allow_device_reads and not choice.tools
+        assert '请用户指出或贴出原记录' in choice.prompt
+
+
 @pytest.mark.parametrize('text', [
     '运维手记：空调只在手动模式启动过。复盘结论仅能采用上述记录，可以说自动切换成功吗？',
     '请只按这张样例判断。维护前网关可达，维护结束未重试。是否足以写业务已经恢复？',

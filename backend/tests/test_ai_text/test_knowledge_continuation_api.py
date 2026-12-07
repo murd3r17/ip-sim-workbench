@@ -40,6 +40,17 @@ def test_simulated_protocol_carries_into_unnamed_followup_only():
     assert knowledge_retrieval_query(fresh, history) == fresh
 
 
+def test_unnamed_simulation_search_uses_last_user_setup_and_ignores_assistant_claims():
+    history = [{'role': 'user', 'content': '课堂练习中配置了两条代价相同的路径。'},
+               {'role': 'assistant', 'content': 'UNVERIFIED_EXAMPLE'}]
+    followup = '还是按上次的场景讲，为什么一次连接没走到另一侧？'
+    assert knowledge_retrieval_query(followup, history) == f"{followup} {history[0]['content']}"
+    changed = '接着上次的话题，但换个题，解释新场景。'
+    assert knowledge_retrieval_query(changed, history) == changed
+    limited = [{'role': 'user', 'content': '只根据我贴的记录：模拟器已掉线。'}]
+    assert knowledge_retrieval_query(followup, limited) == followup
+
+
 class MiniEdition:
     version = 'test-edition'
     documents = {'synthetic-chapter': {'id': 'synthetic-chapter', 'sha256': 'chapter-v1', 'ingest': True},

@@ -200,6 +200,10 @@ async def test_source_specific_generation_limits_match_saved_answer(api_case, mo
     ('这份工单只记了一条计划。我不是要求只按工单说明，请查教材解释配置与执行。', True),
     ('巡班群消息是唯一材料，请回复交接：备用泵接通电源，未证实能送水。', False),
     ('仅以维修群里的消息为准。另查教材解释压力表的读数范围。', True),
+    ('交班记录：只有继电器动作，请只用这条说明是否已经复测。', False),
+    ('巡班记录：看到入口灯亮。请仅按这一条判断能否登记已完成。', False),
+    ('请只用这条说明，给接班人写已知和未知。', False),
+    ('记录：门已解锁，请只用这条说明交接情况，另外查教材解释门禁测试。', True),
 ])
 async def test_material_scope_controls_reference_delivery(api_case, monkeypatch, path, message, should_retrieve):
     client, headers, provider, retrieval = api_case
@@ -221,6 +225,8 @@ async def test_material_scope_controls_reference_delivery(api_case, monkeypatch,
     assert retrieval.await_count == int(should_retrieve)
     assert ('TEXTBOOK_ONLY_MARKER' in prompts[0]) == should_retrieve
     assert bool(saved['sources']) == should_retrieve
+    if message.startswith('请只用这条说明'):
+        assert '请用户指出或贴出原记录' in prompts[0]
     presented = (response.json()['sources'] if path == '/chat' else
                  next(frame['sources'] for frame in events(response) if frame['type'] == 'references'))
     assert presented == saved['sources']

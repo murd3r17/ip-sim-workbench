@@ -178,6 +178,11 @@ _REFERENCED_RECAP = re.compile(
     r"(?:只|仅)(?:能|可|需)?(?:按|依照|依据|照着|根据|用)\s*(?:上面|上述|前述|下面)\s*(?:这|那|一)?"
     r"(?:段|条|份)(?:内容|材料|文字|记录)?\s*(?:复述|转述|概括|归纳|整理|判断)"
 )
+_CURRENT_RECORD_REFERENCE = re.compile(
+    r"^\s*(?:请|麻烦|请你|帮我)?\s*(?:只|仅)(?:能|可|需|须)?\s*"
+    r"(?:用|按|根据|依据|凭|采用|引用)\s*(?:上面|前述|上述)?(?:这|那)(?:一)?(?:条|段|份)"
+    r"(?=\s*(?:来)?\s*(?:说明|判断|复述|转述|改写|回复|答复|回答|写明|概括|为准|$))"
+)
 _MATERIAL_LABEL = re.compile(r'^\s*(?:工单|记录|回显|日志|材料|资料|摘录)(?:如下)?\s*[：:]')
 _SOURCE_DENIAL = r"(?:不要|不用|无需|无须|不必|禁止|别|不)\s*(?:主动|再|尝试|去|另外)?\s*"
 _JOINED_REQUEST = r"\s*(?:或|和|与|及|以及|、)\s*"
@@ -311,6 +316,8 @@ def _limits_provided_material(text: str) -> bool:
     if (_scope_match(_ONLY_PROVIDED, text) or _scope_match(_TREAT_AS_ONLY_EVIDENCE, text)
             or _scope_match(_WRITE_FROM_RECORD, text) or _scope_match(_CITE_FROM_RECORD, text)):
         return True
+    if _refers_only_to_record(text):
+        return True
     # A declarative scope must be a complete instruction. Do not interpret
     # a question about exclusivity or reported speech as the request's scope.
     material_present = bool(_FRESH_MATERIAL.search(text) or any(
@@ -342,20 +349,29 @@ def _limits_provided_material(text: str) -> bool:
     return False
 
 
+def _refers_only_to_record(text: str) -> bool:
+    for sentence, _ in _SCOPE_SENTENCE.findall(text):
+        if _RECORD_NARRATION.match(sentence.strip()):
+            continue
+        if any(_CURRENT_RECORD_REFERENCE.match(clause) for clause in re.split(r"[，,]", sentence)):
+            return True
+    return False
+
+
 def _requests_independent_knowledge(text: str) -> bool:
     """A book request outside material is distinct from words the record reports."""
     for sentence, stop in _SCOPE_SENTENCE.findall(text):
         sentence = sentence.strip()
         if _RECORD_NARRATION.match(sentence):
             continue
+        for clause in re.split(r'[，,]', sentence):
+            if re.match(r"\s*(?:请)?(?:再|另(?:外|行)?|单独)\s*", clause) and _scope_match(_REQUEST_KNOWLEDGE, clause):
+                return True
         if not _MATERIAL_LABEL.match(sentence) and any(_scope_match(pattern, sentence) for pattern in (
             _REQUEST_KNOWLEDGE, _PARALLEL_SOURCE_REQUEST, _TEXTBOOK_ONLY
         )):
             if not _scope_match(_NO_OTHER_MATERIAL, sentence):
                 return True
-            for clause in re.split(r'[，,]', sentence):
-                if re.match(r"\s*(?:请)?(?:再|另(?:外|行)?|单独)\s*", clause) and _scope_match(_REQUEST_KNOWLEDGE, clause):
-                    return True
         if (stop in {'？', '?'} and _BOOK_QUESTION.match(sentence)):
             return True
     return False
@@ -451,7 +467,7 @@ def request_evidence_scope(message: str, history: list | None = None) -> Evidenc
 
 
 def knowledge_retrieval_query(message: str, history: list | None) -> str:
-    """Keep the last user's search subject on an otherwise unnamed retry."""
+    """Carry a user's study topic into a local search when the turn refers back to it."""
     from modules.knowledge.query_focus import lookup_parts, protocol_names
     from .question_intent import study_followup
 
@@ -473,6 +489,17 @@ def knowledge_retrieval_query(message: str, history: list | None) -> str:
         book = f'《{previous_titles[0]}》 ' if same_book else ''
         protocol = next(iter(inherited[1])).upper()
         return f'{book}{protocol} {message}'
+    # A simulation topic need not have a recognized protocol acronym. Preserve
+    # the user's own setup for local search only, without inheriting page
+    # locators, assistant claims, or an earlier turn's source permissions.
+    if (history and re.search(r'(?:接着|还是按|继续(?:按|说|讲)?)(?:刚才|上一轮|上次|前面)', message)
+            and not protocol_names(message) and not any(lookup_parts(message)[:3])
+            and not re.search(r'换(?:个|一)?(?:话)?题|改问|另问|新问题', message)):
+        prior = next((item.get('content') for item in reversed(history) if isinstance(item, dict)
+                      and item.get('role') == 'user'), None)
+        if (isinstance(prior, str) and len(prior) <= 240 and re.search(r'模拟|仿真|课堂练习', prior)
+                and not any(lookup_parts(prior)[:3]) and not request_evidence_scope(prior).provided_only):
+            return f'{message} {prior}'
     return message
 
 
@@ -768,6 +795,7 @@ def select_skill(
     config_comparison: bool = False,
 ) -> SkillChoice:
     from .evidence_context import attachment_only, compare_user_material_and_observation, targeted_session_question
+    from .knowledge_continuation import refers_to_previous_source
     from .question_intent import (WORKFLOW_GUIDANCE,
                                   explicit_device_read, explicit_study, new_device_read_scope,
                                   page_operation, plain_question, study_followup, workflow_question)
@@ -826,6 +854,9 @@ def select_skill(
         key, reason = 'live_evidence', 'operational_history_recap'
     elif _observation_provenance_question(text):
         key, reason = 'live_evidence', 'observation_provenance_explanation'
+    elif (refers_to_previous_source(intent_text) and not explicit_device_read(intent_text)
+          and re.search(r'(?:继续|沿用|接着|仍用|只用|只按)', intent_text)):
+        key, reason = 'knowledge_answer', 'previous_cited_source'
     elif _workbench_question(text) or (_PAGE_ONLY.search(text) and not _separate_knowledge_question(text)):
         key, reason = "page_help", "workbench_controls_or_capability"
     elif scope.knowledge_lookup is True and (not scope.allow_device_reads or not asks_live):
@@ -887,6 +918,10 @@ def select_skill(
         prompt = ('直接解释当轮服务端页面资料中的 A → B 文本差异。按 A 和 B 的身份及实际增删行说明，不颠倒版本。'
                   '本地文件未附内容时说明需要用户提供片段，跳过历史与其他设备状态。'
                   '涉及可能影响时标明推测，不把文本变更写成下发或业务结果。')
+    elif reason == 'provided_material_analysis' and _refers_only_to_record(_scope_instruction_text(text)):
+        prompt = ('只用用户所指的这条记录回答能确认的事项和证据缺口。'
+                  '如果无法在用户所给材料中识别所指记录，请用户指出或贴出原记录，不使用其他来源替代。'
+                  '另问的教材原理只在独立段落回答。')
     elif workflow and key == 'page_help':
         prompt += '\n' + WORKFLOW_GUIDANCE[workflow]
     elif scope.saved_record_only:
