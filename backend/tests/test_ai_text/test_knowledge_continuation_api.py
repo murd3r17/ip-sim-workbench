@@ -8,8 +8,8 @@ import pytest
 
 from core.security import decode_access_token
 from modules.ai_text import router
-from modules.ai_text.knowledge_continuation import refers_to_previous_source
-from modules.ai_text.skills import knowledge_retrieval_query
+from modules.ai_text.knowledge_continuation import refers_to_previous_source, wants_same_source
+from modules.ai_text.skills import knowledge_retrieval_query, request_evidence_scope
 from modules.ai_text.models import CopilotConversation, CopilotRequest
 from modules.ai_text.request_store import digest
 from modules.ai_text.schemas import CopilotChatRequest
@@ -30,6 +30,24 @@ SENTINEL = 'CLIENT_AND_OLD_ANSWER_NOT_EVIDENCE'
 ])
 def test_discussion_continuation_requires_explicit_material_to_reopen(message, expected):
     assert refers_to_previous_source(message) is expected
+
+
+@pytest.mark.parametrize('suffix,expected', [
+    ('不要用另一本代替。', True),
+    ('我想另一本。', False),
+])
+def test_source_change_respects_negation(suffix, expected):
+    data = CopilotChatRequest(message='继续用刚才的教材，' + suffix, context={'route': '/dashboard'})
+    assert wants_same_source(data) is expected
+
+
+@pytest.mark.parametrize('question,only_supplied', [
+    ('只凭我写下的交接文字判断。', True),
+    ('只根据我提供的线索查教材原文。', False),
+    ('不需要只用我提供的备注内容。', False),
+])
+def test_delivered_text_and_requested_lookup_are_distinct(question, only_supplied):
+    assert request_evidence_scope(question).provided_only is only_supplied
 
 
 def test_simulated_protocol_carries_into_unnamed_followup_only():

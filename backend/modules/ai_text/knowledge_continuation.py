@@ -25,6 +25,7 @@ _CHANGE_SOURCE = re.compile(
     r'(?:换(?:到|成|了)|改(?:看|读|用|成)|(?:现在|这次|本次|我)(?:选|看|读)的是|刚打开了另一个|不再(?:用|看))'
     r'[^，。！？；\n]{0,25}(?:教材|课本|那页|原页|章节|来源|图)|'
     r'另(?:一(?:份|本|章|页|张图)|外选了)|不沿用|清除(?:旧|上次|刚才的)?(?:引用|出处|资料)')
+_DENIED_CHANGE = re.compile(r'(?:别|不要|不用|不必|无需|禁止|不能|不)(?:再|另外)?(?:给我|给|用|查|找|看|选|提供|引用|改用)?\s*$')
 
 
 def cited_locators(response: dict) -> list[dict]:
@@ -56,7 +57,8 @@ def wants_same_source(data) -> bool:
         return False
     question = plain_question(data.message)
     titles, _, pages, _ = lookup_parts(question)
-    if (titles or pages or _CHANGE_SOURCE.search(question) or new_device_read_scope(question)
+    change_requested = any(not _DENIED_CHANGE.search(question[:m.start()]) for m in _CHANGE_SOURCE.finditer(question))
+    if (titles or pages or change_requested or new_device_read_scope(question)
             or exclude_previous_config_comparison(question)):
         return False
     return refers_to_previous_source(question)

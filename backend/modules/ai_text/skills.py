@@ -100,6 +100,13 @@ _SUPPLIED_SOURCE = (
     r"(?:群聊|群|会话|聊天)(?:里|中)?的?(?:消息|记录|截图)|"
     + _LOCAL_RECORD + r")"
 )
+# A demonstrably supplied text can be named in the user's own terms. Require
+# a first-person delivery verb so an instruction to search a register is distinct.
+_DELIVERED_TEXT = re.compile(
+    r'(?:只|仅)(?:能|可|须|需)?(?:根据|依据|凭|按|用|参考)我(?:刚才|刚|已经|所)?'
+    r'(?:贴出|贴|写下|写|发来|提供|给出)的(?:这(?:段|条|份))?'
+    r'(?:登记|填报|交接|交班|值班|报告|备注|通知|签收)?(?:内容|文字|原文)'
+)
 _NON_RESTRICTION = r"(?:并不是|并非|不是|不要|不用|不必|无需|不需要|没必要|不要求|别)\s*(?:说|要求|指)?\s*$"
 _ONLY_PROVIDED = re.compile(
     r"(?<!不要)(?<!不用)(?<!不必)(?<!无需)(?<!不是)(?<!并非)(?<!不)(?<!别)(?:只|仅)(?:能|许|准)?\s*"
@@ -313,7 +320,7 @@ def _scope_match(pattern: re.Pattern, text: str) -> re.Match | None:
 
 
 def _limits_provided_material(text: str) -> bool:
-    if (_scope_match(_ONLY_PROVIDED, text) or _scope_match(_TREAT_AS_ONLY_EVIDENCE, text)
+    if (_scope_match(_ONLY_PROVIDED, text) or _scope_match(_DELIVERED_TEXT, text) or _scope_match(_TREAT_AS_ONLY_EVIDENCE, text)
             or _scope_match(_WRITE_FROM_RECORD, text) or _scope_match(_CITE_FROM_RECORD, text)):
         return True
     if _refers_only_to_record(text):
